@@ -30,13 +30,32 @@ class LanguageModelTest(unittest.TestCase):
         rows = torch.tensor([[1, 4, 5], [1, 6, 7]])
         hidden = backbone(rows)
         self.assertEqual(hidden.shape, (2, 3, 16))
-        torch.testing.assert_close(model(rows), hidden @ backbone.token.weight.T)
+        torch.testing.assert_close(
+            model(rows), hidden @ backbone.token_embedding.weight.T
+        )
         batch = collate_packed_batch(
             [torch.tensor([1, 4, 5, 2]), torch.tensor([1, 6, 2])]
         )
         packed = backbone(batch.input_ids, packing=batch.packing)
         self.assertEqual(packed.shape, (5, 16))
         torch.testing.assert_close(packed, torch.cat([hidden[0], hidden[1, :2]]))
+
+    def test_tied_lm_head(self) -> None:
+        """An output-only backward pass must send gradients to the input embedding table."""
+        config = LanguageModelConfig(
+            n_layer=1, n_head=1, n_embd=8, context_length=4, dropout=0, vocab_size=6
+        )
+        model = LanguageModel(config)
+        weight = model.transformer.token_embedding.weight
+        hidden = torch.ones(1, config.n_embd)
+        model.tied_lm_head(hidden).sum().backward()
+        torch.testing.assert_close(weight.grad, torch.ones_like(weight))
+        keys = [
+            key
+            for key, value in model.state_dict().items()
+            if value.shape == weight.shape
+        ]
+        self.assertEqual(keys, ["transformer.token_embedding.weight"])
 
     def test_causality_padding_and_checkpoint(self) -> None:
         """Load legacy block_size metadata and verify causal logits and loss."""

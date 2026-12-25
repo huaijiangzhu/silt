@@ -86,8 +86,8 @@ class Transformer(nn.Module):
         """Initialize embeddings and scale residual projections by depth."""
         super().__init__()
         d = config.n_embd
-        self.token = nn.Embedding(config.vocab_size, d)
-        self.pos = nn.Embedding(config.context_length, d)
+        self.token_embedding = nn.Embedding(config.vocab_size, d)
+        self.position_embedding = nn.Embedding(config.context_length, d)
         self.drop = nn.Dropout(config.dropout)
         self.blocks = nn.ModuleList(
             TransformerBlock(config) for _ in range(config.n_layer)
@@ -115,7 +115,10 @@ class Transformer(nn.Module):
                 raise ValueError("Packed input must have one position per token in [T]")
             positions = packing.position_ids
 
-        hidden = self.drop(self.token(input_ids) + self.pos(positions))
+        embeddings = self.token_embedding(input_ids) + self.position_embedding(
+            positions
+        )
+        hidden = self.drop(embeddings)
         for block in self.blocks:
             hidden = block(hidden, packing)
         return self.norm(hidden)
@@ -134,9 +137,13 @@ class LanguageModel(nn.Module):
     ) -> torch.Tensor:
         """Score every token in a [B, S] batch or a packed [T] stream."""
         hidden = self.transformer(input_ids, packing=packing)
-        return F.linear(hidden, self.transformer.token.weight)
+        return self.tied_lm_head(hidden)
 
     def next_token_logits(self, input_ids: torch.Tensor) -> torch.Tensor:
         """Project only the final position of each equal-length prefix."""
         hidden = self.transformer(input_ids)
-        return F.linear(hidden[:, -1], self.transformer.token.weight)
+        return self.tied_lm_head(hidden[:, -1])
+
+    def tied_lm_head(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        """Project onto the vocabulary using the input embedding table."""
+        return F.linear(hidden_states, self.transformer.token_embedding.weight)
