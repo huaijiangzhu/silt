@@ -16,5 +16,8 @@
 !/training/configs/tiny.json
 !/training/train.py
 !/training/generate.py
-!/training/test_training.py
+!/tests/
+/tests/*
+!/tests/__init__.py
+!/tests/test_training.py
 !/training/requirements.txt
