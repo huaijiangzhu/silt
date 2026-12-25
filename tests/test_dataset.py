@@ -76,11 +76,12 @@ class DocumentDatasetTest(unittest.TestCase):
         for split in (train, val):
             starts = Counter()
             dataset = DocumentDataset(split, tokenizer, context_length=2)
-            for x, y in create_dataloader(dataset, 3):
-                self.assertLessEqual(x.size(1), 2)
-                for a, b in zip(x.tolist(), y.tolist()):
-                    if a[0] == SpecialToken.BOS:
-                        starts[b[0]] += 1
-                    actual.update((u, v) for u, v in zip(a, b) if v != SpecialToken.PAD)
+            for batch in create_dataloader(dataset, 3):
+                self.assertLessEqual(batch.packing.max_seqlen, 2)
+                self.assertLessEqual(batch.target_ids.numel(), 3)
+                for a, b in zip(batch.input_ids.tolist(), batch.target_ids.tolist()):
+                    if a == SpecialToken.BOS:
+                        starts[b] += 1
+                    actual[a, b] += 1
             self.assertIn(starts[ids["a"]], (0, 2))
         self.assertEqual(expected, actual)

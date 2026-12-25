@@ -1,7 +1,11 @@
-"""Small character-level language model. One document per sequence, right padding only."""
+"""Small character-level language model. Packed training and batched generation."""
+
+from collections.abc import Callable
+from typing import Self
 
 import torch
 from config import LanguageModelConfig
+from dataloader import SequencePacking
 from torch import nn
 from torch.nn import functional as F
 
@@ -18,20 +22,39 @@ class FullAttention(nn.Module):
         self.proj = nn.Linear(d, d, bias=False)
         self.drop = nn.Dropout(config.dropout)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Attend to earlier positions and merge the heads."""
-        batch_size, sequence_length, width = x.shape
-        q, k, v = (
-            a.view(
-                batch_size, sequence_length, self.num_heads, width // self.num_heads
-            ).transpose(1, 2)
-            for a in self.qkv(x).chunk(3, -1)
-        )
-        y = F.scaled_dot_product_attention(
-            q, k, v, is_causal=True, dropout_p=self.drop.p if self.training else 0.0
-        )
-        merged = y.transpose(1, 2).reshape(batch_size, sequence_length, width)
-        return self.drop(self.proj(merged))
+    def forward(
+        self, x: torch.Tensor, packing: SequencePacking | None = None
+    ) -> torch.Tensor:
+        """Apply causal attention within each row or packed segment."""
+        q, k, v = self.qkv(x).view(*x.shape[:-1], 3, self.num_heads, -1).unbind(-3)
+        if packing is None:
+            y = _causal_sdpa(q, k, v)
+        elif q.is_cuda:
+            from torch.nn.attention.varlen import varlen_attn
+
+            y = varlen_attn(
+                q,
+                k,
+                v,
+                cu_seq_q=packing.cu_seqlens,
+                cu_seq_k=packing.cu_seqlens,
+                max_q=packing.max_seqlen,
+                max_k=packing.max_seqlen,
+                window_size=(-1, 0),
+            )
+        else:
+            lengths = packing.cu_seqlens.diff().tolist()
+            segments = zip(q.split(lengths), k.split(lengths), v.split(lengths))
+            y = torch.cat([_causal_sdpa(*segment) for segment in segments])
+        return self.drop(self.proj(y.flatten(-2)))
+
+
+def _causal_sdpa(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+    """Apply SDPA to one sequence or equal-length rows in token-major layout."""
+    output = F.scaled_dot_product_attention(
+        q.transpose(-3, -2), k.transpose(-3, -2), v.transpose(-3, -2), is_causal=True
+    )
+    return output.transpose(-3, -2)
 
 
 class TransformerBlock(nn.Module):
@@ -51,24 +74,26 @@ class TransformerBlock(nn.Module):
             nn.Dropout(config.dropout),
         )
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, x: torch.Tensor, packing: SequencePacking | None = None
+    ) -> torch.Tensor:
         """Apply both residual updates."""
-        x = x + self.attn(self.ln1(x))
+        x = x + self.attn(self.ln1(x), packing)
         return x + self.mlp(self.ln2(x))
 
 
-class LanguageModel(nn.Module):
-    """Predict the next character with shared input and output weights."""
+class Transformer(nn.Module):
+    """Map token IDs to contextual hidden states using causal attention."""
 
     def __init__(self, config: LanguageModelConfig) -> None:
         """Initialize embeddings and scale residual projections by depth."""
         super().__init__()
         d = config.n_embd
-        self.token = nn.Embedding(config.vocab_size, d)
-        self.pos = nn.Embedding(config.context_length, d)
+        self.token_embedding = nn.Embedding(config.vocab_size, d)
+        self.position_embedding = nn.Embedding(config.context_length, d)
         self.drop = nn.Dropout(config.dropout)
-        self.blocks = nn.Sequential(
-            *(TransformerBlock(config) for _ in range(config.n_layer))
+        self.blocks = nn.ModuleList(
+            TransformerBlock(config) for _ in range(config.n_layer)
         )
         self.norm = nn.LayerNorm(d, bias=False)
         for p in self.parameters():
@@ -78,11 +103,81 @@ class LanguageModel(nn.Module):
             for p in (b.attn.proj.weight, b.mlp[2].weight):
                 nn.init.normal_(p, std=0.02 / (2 * config.n_layer) ** 0.5)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Return logits for every input position."""
-        positions = torch.arange(x.size(1), device=x.device)
-        embeddings = self.token(x) + self.pos(positions)
+    def forward(
+        self, input_ids: torch.Tensor, *, packing: SequencePacking | None = None
+    ) -> torch.Tensor:
+        """Return one contextual hidden state per token, preserving the token order."""
+        if packing is None:
+            if input_ids.ndim != 2 or input_ids.size(1) == 0:
+                raise ValueError(
+                    "Expected nonempty [batch, sequence] rows without packing"
+                )
+            positions = torch.arange(input_ids.size(1), device=input_ids.device)
+        else:
+            if input_ids.ndim != 1 or input_ids.shape != packing.position_ids.shape:
+                raise ValueError("Packed input must have one position per token in [T]")
+            positions = packing.position_ids
+
+        embeddings = self.token_embedding(input_ids) + self.position_embedding(
+            positions
+        )
         hidden = self.drop(embeddings)
-        hidden = self.blocks(hidden)
-        hidden = self.norm(hidden)
-        return F.linear(hidden, self.token.weight)
+        for block in self.blocks:
+            hidden = block(hidden, packing)
+        return self.norm(hidden)
+
+
+class LanguageModel(nn.Module):
+    """Predict the next token with a bias-free vocabulary projection."""
+
+    def __init__(self, config: LanguageModelConfig) -> None:
+        """Optionally share the LM head with the input token embedding table."""
+        super().__init__()
+        self.transformer = Transformer(config)
+        self.tie_word_embeddings = config.tie_word_embeddings
+        # Keep the CPU dropout stream identical across head ablations.
+        with torch.random.fork_rng(devices=[]):
+            self.lm_head = nn.Linear(config.n_embd, config.vocab_size, bias=False)
+            if self.tie_word_embeddings:
+                self.lm_head.weight = self.transformer.token_embedding.weight
+            else:
+                nn.init.normal_(self.lm_head.weight, std=0.02)
+
+    def _apply(
+        self, fn: Callable[[torch.Tensor], torch.Tensor], recurse: bool = True
+    ) -> Self:
+        """Restore the alias when device or dtype conversion replaces Parameters."""
+        super()._apply(fn, recurse=recurse)
+        if self.tie_word_embeddings:
+            self.lm_head.weight = self.transformer.token_embedding.weight
+        return self
+
+    def load_checkpoint_weights(self, weights: dict[str, torch.Tensor]) -> None:
+        """Read current and legacy checkpoints, checking the expected head mode."""
+        weights = weights.copy()
+        if "token.weight" in weights:
+            weights = {f"transformer.{key}": value for key, value in weights.items()}
+        if "transformer.token.weight" in weights:
+            weights["transformer.token_embedding.weight"] = weights.pop(
+                "transformer.token.weight"
+            )
+            weights["transformer.position_embedding.weight"] = weights.pop(
+                "transformer.pos.weight"
+            )
+        if self.tie_word_embeddings:
+            if "lm_head.weight" in weights:
+                raise ValueError("Unexpected independent LM head for a tied model")
+            weights["lm_head.weight"] = weights["transformer.token_embedding.weight"]
+        self.load_state_dict(weights)
+
+    def forward(
+        self, input_ids: torch.Tensor, *, packing: SequencePacking | None = None
+    ) -> torch.Tensor:
+        """Score every token in a [B, S] batch or a packed [T] stream."""
+        hidden = self.transformer(input_ids, packing=packing)
+        return self.lm_head(hidden)
+
+    def next_token_logits(self, input_ids: torch.Tensor) -> torch.Tensor:
+        """Project only the final position of each equal-length prefix."""
+        hidden = self.transformer(input_ids)
+        return self.lm_head(hidden[:, -1])

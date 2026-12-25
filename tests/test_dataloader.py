@@ -1,6 +1,5 @@
 import sys
 import unittest
-from collections.abc import Iterator
 from pathlib import Path
 
 import torch
@@ -8,7 +7,7 @@ import torch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "training"))
 
 from corpus import split_documents
-from dataloader import Batch, collate_next_token_batch, create_dataloader
+from dataloader import TokenBatchSampler, collate_packed_batch, create_dataloader
 from dataset import DocumentDataset
 from tokenizer import CharacterTokenizer, SpecialToken
 from train import repeat_epochs
@@ -17,15 +16,27 @@ from train import repeat_epochs
 class DataLoaderTest(unittest.TestCase):
     """Check collation, batch order and epoch selection."""
 
-    def test_collate_next_token_batch(self) -> None:
-        """Check the shift and padding for two different sample lengths."""
+    def test_collate_packed_batch(self) -> None:
+        """Check independent shifts, positions and offsets for two different sample lengths."""
         samples = [
             torch.tensor([SpecialToken.BOS, 4, 5, SpecialToken.EOS]),
             torch.tensor([SpecialToken.BOS, 6, SpecialToken.EOS]),
         ]
-        inputs, targets = collate_next_token_batch(samples)
-        self.assertEqual(inputs.tolist(), [[1, 4, 5], [1, 6, 2]])
-        self.assertEqual(targets.tolist(), [[4, 5, 2], [6, 2, 0]])
+        batch = collate_packed_batch(samples)
+        self.assertEqual(batch.input_ids.tolist(), [1, 4, 5, 1, 6])
+        self.assertEqual(batch.target_ids.tolist(), [4, 5, 2, 6, 2])
+        self.assertEqual(batch.packing.position_ids.tolist(), [0, 1, 2, 0, 1])
+        self.assertEqual(batch.packing.cu_seqlens.dtype, torch.int32)
+        self.assertEqual(batch.packing.cu_seqlens.tolist(), [0, 3, 5])
+        self.assertEqual(batch.packing.max_seqlen, 3)
+
+    def test_token_sampler(self) -> None:
+        """Cover exact boundaries, partial tails and oversize samples."""
+        docs = ["ab", "c", "de", "fgh"]
+        dataset = DocumentDataset(docs, CharacterTokenizer.from_documents(docs), 4)
+        self.assertEqual(list(TokenBatchSampler(dataset, 5)), [[0, 1], [2], [3]])
+        with self.assertRaises(ValueError):
+            TokenBatchSampler(dataset, 3)
 
     def test_split_and_shuffle(self) -> None:
         """Check holdout size, epoch shuffling and stable validation order."""
@@ -36,48 +47,38 @@ class DataLoaderTest(unittest.TestCase):
         self.assertEqual(len(val), 2)
         tokenizer = CharacterTokenizer.from_documents(documents)
         dataset = DocumentDataset(train, tokenizer, 8)
-        val_loader = create_dataloader(DocumentDataset(val, tokenizer, 8), 2)
+        val_loader = create_dataloader(DocumentDataset(val, tokenizer, 8), 8)
 
         def epochs(seed: int) -> list[list[int]]:
             """Collect two passes with the same loader."""
             loader = create_dataloader(
                 dataset, 4, shuffle_rng=torch.Generator().manual_seed(seed)
             )
-            return [torch.cat([x[:, 1] for x, _ in loader]).tolist() for _ in range(2)]
+            return [torch.cat([b.input_ids for b in loader]).tolist() for _ in range(2)]
 
         first, second = epochs(1)
         self.assertEqual([first, second], epochs(1))
         self.assertNotEqual(first, second)
         self.assertNotEqual(first, epochs(2)[0])
         self.assertEqual(
-            [x.tolist() for x, _ in val_loader], [x.tolist() for x, _ in val_loader]
+            [b.input_ids.tolist() for b in val_loader],
+            [b.input_ids.tolist() for b in val_loader],
         )
 
     def test_epoch_selection(self) -> None:
-        """Keep baseline batch order and apply selection before bucketing."""
+        """Pack the selected document only, including its final target."""
         docs = ["abc", "d", "ef"]
         tokenizer = CharacterTokenizer.from_documents(docs)
         dataset = DocumentDataset(docs, tokenizer, 2)
-
-        def batches(probabilities: torch.Tensor | None) -> Iterator[Batch]:
-            """Use the same shuffle seed in both paths."""
-            return repeat_epochs(
-                dataset,
-                2,
-                probabilities,
-                shuffle_rng=torch.Generator().manual_seed(43),
-                sampling_rng=torch.Generator().manual_seed(44),
-            )
-
-        baseline = create_dataloader(
-            dataset, 2, shuffle_rng=torch.Generator().manual_seed(43)
+        selected = repeat_epochs(
+            dataset,
+            4,
+            torch.tensor([1.0, 0.0, 0.0]),
+            shuffle_rng=torch.Generator().manual_seed(43),
+            sampling_rng=torch.Generator().manual_seed(44),
         )
-        actual = batches(None)
         for _ in range(2):
-            for expected in baseline:
-                torch.testing.assert_close(next(actual), expected)
-        selected = batches(torch.tensor([1.0, 0.0, 0.0]))
-        expected_inputs, _ = collate_next_token_batch([dataset[0], dataset[1]])
-        for _ in range(2):
-            inputs, _ = next(selected)
-            self.assertCountEqual(inputs.tolist(), expected_inputs.tolist())
+            batch = next(selected)
+            self.assertCountEqual(
+                batch.target_ids.tolist(), tokenizer.encode("abc")[1:]
+            )
