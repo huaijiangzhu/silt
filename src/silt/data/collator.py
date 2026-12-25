@@ -34,23 +34,6 @@ class PackedBatch:
             ),
         )
 
-    def prefix(self, tokens: int) -> "PackedBatch":
-        """Trim the final CPU batch to the exact remaining training budget."""
-        if tokens < 1:
-            raise ValueError("Expected a positive token budget")
-        if tokens >= self.input_ids.numel():
-            return self
-        boundaries = self.packing.cu_seqlens
-        ends = boundaries[boundaries < tokens]
-        offsets = torch.cat([ends, ends.new_tensor([tokens])])
-        return PackedBatch(
-            self.input_ids[:tokens],
-            self.target_ids[:tokens],
-            SequencePacking(
-                self.packing.position_ids[:tokens], offsets, int(offsets.diff().max())
-            ),
-        )
-
 
 def collate_packed_batch(samples: list[torch.Tensor]) -> PackedBatch:
     """Shift inside each sample, then concatenate and restart positions at zero."""

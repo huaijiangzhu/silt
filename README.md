@@ -99,10 +99,12 @@ for parity with PyTorch varlen. Embedding, projection and MLP dropout remain
 configurable.
 
 `tokens_per_batch` must be at least `model.context_length`.
-`max_training_tokens` sets the total target count. Presets use `warmup_tokens` and
+`max_training_tokens` sets the stopping threshold. Presets use `warmup_tokens` and
 `eval_interval_tokens` for the schedule. Validation runs after updates that
-cross an interval and at the end. The final batch is trimmed to the remaining
-target count. The tokenizer and holdout still use the complete selection.
+cross an interval and at the end. Training stops after the first complete
+batch that reaches or exceeds the threshold. The learning rate schedule stops
+at the threshold and metrics record the actual number of targets processed.
+The tokenizer and holdout still use the complete selection.
 
 ### GPU validation
 
