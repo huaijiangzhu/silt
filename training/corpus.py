@@ -1,22 +1,40 @@
 """Read a Lance snapshot and split whole documents before tokenization."""
 
+from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
 import lance
+import pyarrow.dataset as ds
 import torch
 
 
 def load_documents(
-    path: str | Path, *, source: str, version: int | None = None
+    path: str | Path, *, source: str | Sequence[str], version: int | None = None
 ) -> tuple[list[str], int]:
-    """Return documents from the requested source and the resolved snapshot version."""
+    """Read selected texts in snapshot order, preserving duplicate documents."""
+    rows, version = load_source_documents(path, source=source, version=version)
+    return [text for _, text in rows], version
+
+
+def load_source_documents(
+    path: str | Path, *, source: str | Sequence[str], version: int | None = None
+) -> tuple[list[tuple[str, str]], int]:
+    """Keep source labels alongside texts for document sampling."""
+    sources = [source] if isinstance(source, str) else list(source)
+    if not sources or "all" in sources and sources != ["all"]:
+        raise ValueError("Specify one or more sources or use 'all' alone")
     dataset = lance.dataset(str(path), version=version)
+    predicate = None
+    if sources != ["all"]:
+        field = ds.field("source")
+        for name in sources:
+            if not dataset.count_rows(filter=field == name):
+                raise ValueError(f"Unknown source: {name}")
+        predicate = field.isin(sources)
     documents = []
-    for batch in dataset.to_batches(columns=["source", "text"]):
-        documents.extend(
-            row["text"] for row in batch.to_pylist() if row["source"] == source
-        )
+    for batch in dataset.to_batches(columns=["source", "text"], filter=predicate):
+        documents.extend(zip(batch.column(0).to_pylist(), batch.column(1).to_pylist()))
     return documents, dataset.version
 
 
@@ -39,3 +57,19 @@ def split_documents(
         else:
             train.append(document)
     return train, val
+
+
+def keep_probabilities(
+    rows: Sequence[tuple[str, str]],
+    frequency_exponent: float,
+    source_weights: dict[str, float],
+) -> torch.Tensor:
+    """Discount exact copies across all training sources, then scale each source."""
+    counts = Counter(text for _, text in rows)
+    return torch.tensor(
+        [
+            source_weights.get(source, 1.0) * counts[text] ** (-frequency_exponent)
+            for source, text in rows
+        ],
+        dtype=torch.float64,
+    )

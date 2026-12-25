@@ -1,0 +1,47 @@
+import json
+import sys
+import unittest
+from pathlib import Path
+
+from pydantic import ValidationError
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "training"))
+
+from config import TrainingConfig
+
+
+class ConfigTest(unittest.TestCase):
+    """Validate presets and sampling settings."""
+
+    def test_presets(self) -> None:
+        """Check presets and reject invalid model and split settings."""
+        for name in ("default", "tiny", "width128", "mixed128"):
+            path = (
+                Path(__file__).resolve().parents[1]
+                / "training"
+                / "configs"
+                / f"{name}.json"
+            )
+            config = TrainingConfig.model_validate_json(path.read_text())
+            values = config.model_dump()
+            with self.assertRaises(ValidationError):
+                TrainingConfig.model_validate({**values, "validation_fraction": 1})
+            values["model"]["n_head"] = 3
+            with self.assertRaises(ValidationError):
+                TrainingConfig.model_validate(values)
+
+    def test_mixture_settings(self) -> None:
+        """Reject weights outside the range for independent document draws."""
+        path = Path(__file__).resolve().parents[1] / "training/configs/default.json"
+        values = json.loads(path.read_text())
+        config = TrainingConfig.model_validate(values)
+        self.assertEqual(config.frequency_exponent, 0)
+        self.assertEqual(config.source_weights, {})
+        for value in (-0.1, 1.1):
+            with self.assertRaises(ValidationError):
+                TrainingConfig.model_validate({**values, "frequency_exponent": value})
+        for value in (0, -1, 1.5, float("nan")):
+            with self.assertRaises(ValidationError):
+                TrainingConfig.model_validate(
+                    {**values, "source_weights": {"a": value}}
+                )

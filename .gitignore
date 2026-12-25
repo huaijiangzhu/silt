@@ -14,12 +14,14 @@
 /training/configs/*
 !/training/configs/default.json
 !/training/configs/tiny.json
+!/training/configs/width128.json
+!/training/configs/mixed128.json
 !/training/train.py
 !/training/generate.py
 !/tests/
 /tests/*
 !/tests/__init__.py
-!/tests/test_training.py
+!/tests/test_*.py
 !/pyproject.toml
 !/uv.lock
 !/.python-version

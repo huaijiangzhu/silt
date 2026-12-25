@@ -4,7 +4,7 @@ from collections.abc import Iterable
 
 import torch
 from tokenizer import CharacterTokenizer
-from torch.utils.data import Dataset
+from torch.utils.data import Dataset, Subset
 
 
 class DocumentDataset(Dataset[torch.Tensor]):
@@ -20,10 +20,26 @@ class DocumentDataset(Dataset[torch.Tensor]):
         if context_length < 1:
             raise ValueError("context_length must be positive")
         self._samples: list[torch.Tensor] = []
+        self.document_ranges: list[range] = []
         for document in documents:
+            first = len(self._samples)
             tokens = torch.tensor(tokenizer.encode(document), dtype=torch.long)
             for start in range(0, len(tokens) - 1, context_length):
                 self._samples.append(tokens[start : start + context_length + 1])
+            self.document_ranges.append(range(first, len(self._samples)))
+
+    def sample_documents(
+        self, probabilities: torch.Tensor, rng: torch.Generator
+    ) -> Subset[torch.Tensor]:
+        """Draw whole documents without replacement, keeping all their samples."""
+        if probabilities.shape != (len(self.document_ranges),):
+            raise ValueError("Expected one keep probability per document")
+        selected = torch.bernoulli(probabilities, generator=rng).nonzero().flatten()
+        if not selected.numel():
+            # Keep tiny datasets usable even when every draw was rejected.
+            selected = torch.multinomial(probabilities, 1, generator=rng)
+        indices = [i for doc in selected.tolist() for i in self.document_ranges[doc]]
+        return Subset(self, indices)
 
     def __len__(self) -> int:
         """Count all samples, including partial ones."""

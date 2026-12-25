@@ -1,4 +1,4 @@
-"""Train a small decoder on one source. All run artifacts are local and private."""
+"""Train a small decoder on selected sources. All run artifacts are local and private."""
 
 import argparse
 import json
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import torch
 from config import LanguageModelConfig, TrainingConfig
-from corpus import load_documents, split_documents
+from corpus import keep_probabilities, load_source_documents, split_documents
 from dataloader import Batch, create_dataloader
 from dataset import DocumentDataset
 from model import LanguageModel
@@ -61,14 +61,27 @@ def train(args: argparse.Namespace) -> None:
     torch.manual_seed(config.seed)
     torch.set_num_threads(config.num_threads)
     device = args.device
-    documents, version = load_documents(
+    rows, version = load_source_documents(
         args.data, source=args.source, version=args.version
     )
+    unknown = config.source_weights.keys() - {source for source, _ in rows}
+    if unknown:
+        raise ValueError(f"Unselected sources in source_weights: {sorted(unknown)}")
+    documents = [text for _, text in rows]
     train_documents, val_documents = split_documents(
         documents,
         validation_fraction=config.validation_fraction,
         rng=torch.Generator().manual_seed(config.seed),
     )
+    probabilities = None
+    if config.frequency_exponent or config.source_weights:
+        held_out = set(val_documents)
+        probabilities = keep_probabilities(
+            [row for row in rows if row[1] not in held_out],
+            config.frequency_exponent,
+            config.source_weights,
+        )
+    del rows
     counts = {"train": len(train_documents), "val": len(val_documents)}
     tokenizer = CharacterTokenizer.from_documents(documents)
     train_dataset = DocumentDataset(
@@ -76,10 +89,12 @@ def train(args: argparse.Namespace) -> None:
     )
     val_dataset = DocumentDataset(val_documents, tokenizer, config.model.context_length)
     del documents, train_documents, val_documents
-    train_loader = create_dataloader(
+    batches = repeat_epochs(
         train_dataset,
         config.batch_size,
+        probabilities,
         shuffle_rng=torch.Generator().manual_seed(config.seed + 1),
+        sampling_rng=torch.Generator().manual_seed(config.seed + 2),
     )
     val_loader = create_dataloader(val_dataset, config.batch_size)
     model_config = LanguageModelConfig(
@@ -121,7 +136,7 @@ def train(args: argparse.Namespace) -> None:
     start = time.monotonic()
     total = torch.zeros((), device=device)
     count = 0
-    for step, (x, y) in zip(range(1, config.steps + 1), repeat_epochs(train_loader)):
+    for step, (x, y) in zip(range(1, config.steps + 1), batches):
         progress = max(0, step - warmup) / max(1, config.steps - warmup)
         lr = (
             config.learning_rate * step / warmup
@@ -157,6 +172,7 @@ def train(args: argparse.Namespace) -> None:
             total.zero_()
             count = 0
 
+    save_checkpoint(run / "last.safetensors", model, config.steps)
     restored = LanguageModel(model_config)
     restored.load_state_dict(load_file(run / "best.safetensors"))
     score = evaluate(restored.to(device), val_loader, device)
@@ -165,12 +181,24 @@ def train(args: argparse.Namespace) -> None:
     print("Reload verified", score, flush=True)
 
 
-def repeat_epochs(train_loader: DataLoader[Batch]) -> Iterator[Batch]:
-    """Start a freshly shuffled pass whenever the training set runs out."""
-    if not len(train_loader):
-        raise ValueError("Training requires at least one batch")
+def repeat_epochs(
+    dataset: DocumentDataset,
+    batch_size: int,
+    probabilities: torch.Tensor | None,
+    *,
+    shuffle_rng: torch.Generator,
+    sampling_rng: torch.Generator,
+) -> Iterator[Batch]:
+    """Resample whole documents before length bucketing each training epoch."""
+    if not len(dataset):
+        raise ValueError("Training requires at least one sample")
+    if probabilities is None:
+        loader = create_dataloader(dataset, batch_size, shuffle_rng=shuffle_rng)
+        while True:
+            yield from loader
     while True:
-        yield from train_loader
+        subset = dataset.sample_documents(probabilities, sampling_rng)
+        yield from create_dataloader(subset, batch_size, shuffle_rng=shuffle_rng)
 
 
 def record_eval(
@@ -182,10 +210,15 @@ def record_eval(
         print(line, file=log)
     print(line, flush=True)
     if record["val"] < best:
-        weights = {k: v.cpu().contiguous() for k, v in model.state_dict().items()}
-        tmp = run / "checkpoint.tmp"
-        save_file(weights, tmp, metadata={"step": str(record["step"])})
-        tmp.replace(run / "best.safetensors")
+        save_checkpoint(run / "best.safetensors", model, int(record["step"]))
+
+
+def save_checkpoint(path: Path, model: LanguageModel, step: int) -> None:
+    """Save weights and step number atomically for later sampling."""
+    weights = {k: v.cpu().contiguous() for k, v in model.state_dict().items()}
+    tmp = path.with_suffix(".tmp")
+    save_file(weights, tmp, metadata={"step": str(step)})
+    tmp.replace(path)
 
 
 if __name__ == "__main__":
@@ -193,7 +226,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", default="data/documents.lance")
     parser.add_argument("--version", type=int)
-    parser.add_argument("--source", default="weibo")
+    parser.add_argument(
+        "--source",
+        nargs="+",
+        default=["weibo"],
+        help="One or more source names, or 'all' for the entire snapshot (default: weibo)",
+    )
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument(
         "--config", type=Path, default=Path(__file__).parent / "configs/default.json"
