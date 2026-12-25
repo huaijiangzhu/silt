@@ -26,7 +26,7 @@ def sample(
     model.eval()
     x = torch.full((count, 1), SpecialToken.BOS, dtype=torch.long)
     for _ in range(config.context_length):
-        logits = model.next_token_logits(x) / temperature
+        logits = model(x, for_generation=True) / temperature
         logits[:, [SpecialToken.PAD, SpecialToken.BOS, SpecialToken.UNK]] = -torch.inf
         nxt = torch.multinomial(logits.softmax(-1), 1)
         nxt[x[:, -1:] == SpecialToken.EOS] = SpecialToken.EOS

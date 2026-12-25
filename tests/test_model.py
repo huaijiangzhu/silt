@@ -34,12 +34,10 @@ class LanguageModelTest(unittest.TestCase):
         model = LanguageModel(config)
         x = torch.tensor([[SpecialToken.BOS, 4, 5], [SpecialToken.BOS, 4, 6]])
         y = torch.tensor([[4, 5, SpecialToken.EOS], [4, 6, SpecialToken.EOS]])
-        torch.testing.assert_close(
-            model.forward_dense(x)[0, :2], model.forward_dense(x)[1, :2]
-        )
+        torch.testing.assert_close(model(x)[0, :2], model(x)[1, :2])
 
         batch = collate_packed_batch([torch.cat((a, b[-1:])) for a, b in zip(x, y)])
-        torch.testing.assert_close(model(batch), model.forward_dense(x).flatten(0, 1))
+        torch.testing.assert_close(model(batch), model(x).flatten(0, 1))
         loss(model, batch).backward()
         self.assertTrue(all(torch.isfinite(p.grad).all() for p in model.parameters()))
         with TemporaryDirectory() as tmp:
@@ -47,7 +45,7 @@ class LanguageModelTest(unittest.TestCase):
             save_file(model.state_dict(), path)
             clone = LanguageModel(config)
             clone.load_state_dict(load_file(path))
-            torch.testing.assert_close(model.forward_dense(x), clone.forward_dense(x))
+            torch.testing.assert_close(model(x), clone(x))
 
     def test_packed_gradients(self) -> None:
         """Compare unequal segments and a single-token tail with padded SDPA."""
@@ -58,6 +56,8 @@ class LanguageModelTest(unittest.TestCase):
         model = LanguageModel(config)
         check_parity(model, samples)
         batch = collate_packed_batch(samples)
+        with self.assertRaises(ValueError):
+            model(batch, for_generation=True)
         before = model(batch)
         batch.input_ids[0] = 9
         torch.testing.assert_close(before[2:], model(batch)[2:])
