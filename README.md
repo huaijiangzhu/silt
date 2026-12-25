@@ -19,7 +19,7 @@ one character at a time, learning when to stop along with what to say.
 
 Run these commands from the project root with Python 3.12 and uv. Choose a
 new output directory each time. CPU is the default. Use `--device mps` on
-Apple Silicon or `--device cuda --precision bf16` on a compatible GPU host.
+Apple Silicon or `--device cuda` with a BF16 preset on a compatible GPU host.
 
 ```sh
 uv sync --locked
@@ -60,10 +60,10 @@ The generator also reads older checkpoints with unprefixed keys.
 
 `model.tie_word_embeddings` defaults to `true`, including for older runs.
 The bias-free LM head shares the token embedding parameter. Safetensors
-stores that matrix once. For an ablation, keep the preset and seed fixed
-and pass `--no-tie-word-embeddings` with a fresh output directory. This adds
+stores that matrix once. For an ablation, copy the preset, set only
+`model.tie_word_embeddings` to `false` and use a fresh output directory. This adds
 `vocab_size * n_embd` independent weights initialized with a standard deviation
-of 0.02. Use `--tie-word-embeddings` to override a preset in the other direction.
+of 0.02.
 
 ### Sampling a mixture
 
@@ -81,17 +81,20 @@ vocabulary unchanged. A separate seeded generator controls document selection.
 
 ## Model and training settings
 
+`--config` selects a JSON file that defines all training hyperparameters.
+To change a setting, save a new preset and select it with `--config`.
+
 The default preset in `training/configs/default.json` uses 4 layers, 4 heads,
 width 64 and a 256-token context. Pass `--config training/configs/tiny.json`
 for a 1,280-token smoke test. The mixed preset uses width 128, BF16 on CUDA,
 2,048 targets per batch and a total of 10 million targets. CPU and MPS use
-FP32 and run SDPA independently on each segment. Use `--precision fp32` to
-try the mixed preset locally. Attention probability dropout is fixed at zero
+FP32 and run SDPA independently on each segment. To try the mixed preset
+locally, set `precision` to `"fp32"` in a copy. Attention probability dropout is fixed at zero
 for parity with PyTorch varlen. Embedding, projection and MLP dropout remain
 configurable.
 
-`--tokens-per-batch` replaces `--batch-size` and must cover `--context-length`.
-`--max-training-tokens` replaces `--steps`. Presets use `warmup_tokens` and
+`tokens_per_batch` must be at least `model.context_length`.
+`max_training_tokens` sets the total target count. Presets use `warmup_tokens` and
 `eval_interval_tokens` for the schedule. Validation runs after updates that
 cross an interval and at the end. The final batch is trimmed to the remaining
 target count. The tokenizer and holdout still use the complete selection.
@@ -102,7 +105,7 @@ On a CUDA host with BF16 support, run the synthetic comparison before training.
 
 ```sh
 uv run --locked --no-group archive python training/benchmark.py --device cuda
-uv run --locked --no-group archive python training/train.py --device cuda --precision bf16 --config training/configs/tiny.json --out runs/gpu-smoke
+uv run --locked --no-group archive python training/train.py --device cuda --config training/configs/tiny-bf16.json --out runs/gpu-smoke
 ```
 
 The benchmark checks logits, loss and parameter gradients with dropout off.

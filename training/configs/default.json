@@ -9,6 +9,8 @@
     "attention_dropout": 0.0
   },
   "validation_fraction": 0.05,
+  "frequency_exponent": 0,
+  "source_weights": {},
   "seed": 42,
   "learning_rate": 0.001,
   "min_learning_rate": 0.0001,

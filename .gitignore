@@ -14,6 +14,7 @@
 /training/configs/*
 !/training/configs/default.json
 !/training/configs/tiny.json
+!/training/configs/tiny-bf16.json
 !/training/configs/width128.json
 !/training/configs/mixed128.json
 !/training/train.py
