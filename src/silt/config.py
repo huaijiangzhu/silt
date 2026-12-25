@@ -9,6 +9,7 @@ from pydantic import (
     Field,
     PositiveFloat,
     PositiveInt,
+    StrictBool,
     model_validator,
 )
 
@@ -21,6 +22,7 @@ class ModelConfig(BaseModel):
     n_head: PositiveInt
     n_embd: PositiveInt
     dropout: float = Field(ge=0, lt=1)
+    tie_word_embeddings: StrictBool = True
     attention_dropout: Literal[0.0] = 0.0
     context_length: PositiveInt = Field(
         validation_alias=AliasChoices("context_length", "block_size")

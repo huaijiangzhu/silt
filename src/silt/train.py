@@ -68,8 +68,9 @@ def load_config(args: argparse.Namespace) -> TrainingConfig:
     for key in ("max_training_tokens", "tokens_per_batch", "precision", "seed"):
         if (value := getattr(args, key)) is not None:
             values[key] = value
-    if args.context_length is not None:
-        values["model"]["context_length"] = args.context_length
+    for key in ("context_length", "tie_word_embeddings"):
+        if (value := getattr(args, key)) is not None:
+            values["model"][key] = value
     return TrainingConfig.model_validate(values)
 
 
@@ -222,7 +223,7 @@ def train(args: argparse.Namespace) -> None:
 
     save_checkpoint(run / "last.safetensors", model, step)
     restored = LanguageModel(model_config)
-    restored.load_state_dict(load_file(run / "best.safetensors"))
+    restored.load_checkpoint_weights(load_file(run / "best.safetensors"))
     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device == "cuda"):
         score, _ = evaluate(restored.to(device), val_loaders, device)
     if not math.isclose(best, score, rel_tol=1e-4):
@@ -262,7 +263,11 @@ def record_eval(run: Path, model: LanguageModel, record: dict, best: float) -> N
 
 def save_checkpoint(path: Path, model: LanguageModel, step: int) -> None:
     """Save weights and step number atomically for later sampling."""
-    weights = {k: v.cpu().contiguous() for k, v in model.state_dict().items()}
+    state = model.state_dict()
+    if model.tie_word_embeddings:
+        # Safetensors stores the shared matrix once, under the embedding key.
+        del state["lm_head.weight"]
+    weights = {k: v.cpu().contiguous() for k, v in state.items()}
     tmp = path.with_suffix(".tmp")
     save_file(weights, tmp, metadata={"step": str(step)})
     tmp.replace(path)
@@ -286,6 +291,7 @@ def main() -> None:
     parser.add_argument("--precision", choices=["fp32", "bf16"])
     parser.add_argument("--tokens-per-batch", type=int)
     parser.add_argument("--context-length", "--block-size", type=int)
+    parser.add_argument("--tie-word-embeddings", action=argparse.BooleanOptionalAction)
     parser.add_argument("--seed", type=int)
     parser.add_argument("--device", default="cpu", choices=["cpu", "mps", "cuda"])
     train(parser.parse_args())

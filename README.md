@@ -58,9 +58,17 @@ The training loop calls `model(batch.input_ids, packing=batch.packing)` and
 keeps targets in the loss function. The padded benchmark passes a 2D token
 tensor to `model(input_ids)`. Generation calls `model.next_token_logits(input_ids)`
 to project just the final position of each row. `Transformer` returns contextual
-hidden states. `LanguageModel` projects them with the same weights used for
-token embeddings. New checkpoints place the backbone under `transformer.`.
+hidden states. `LanguageModel.lm_head` projects them to vocabulary logits. New checkpoints place the backbone under `transformer.`.
 The generator also reads older checkpoints with unprefixed keys.
+
+### Weight tying
+
+`model.tie_word_embeddings` defaults to `true`, including for older runs.
+The bias-free LM head shares the token embedding parameter. Safetensors
+stores that matrix once. For an ablation, keep the preset and seed fixed
+and pass `--no-tie-word-embeddings` with a fresh output directory. This adds
+`vocab_size * n_embd` independent weights initialized with a standard deviation
+of 0.02. Use `--tie-word-embeddings` to override a preset in the other direction.
 
 ### Sampling a mixture
 

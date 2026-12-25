@@ -24,17 +24,7 @@ def sample(
     tokenizer = CharacterTokenizer(meta["chars"])
     model = LanguageModel(config)
     weights = load_file(run / f"{checkpoint}.safetensors")
-    # Older checkpoints used short embedding names, originally at the root.
-    if "token.weight" in weights:
-        weights = {f"transformer.{key}": value for key, value in weights.items()}
-    if "transformer.token.weight" in weights:
-        weights["transformer.token_embedding.weight"] = weights.pop(
-            "transformer.token.weight"
-        )
-        weights["transformer.position_embedding.weight"] = weights.pop(
-            "transformer.pos.weight"
-        )
-    model.load_state_dict(weights)
+    model.load_checkpoint_weights(weights)
     model.eval()
     x = torch.full((count, 1), SpecialToken.BOS, dtype=torch.long)
     for _ in range(config.context_length):
