@@ -14,7 +14,8 @@ from safetensors.torch import load_file, save_file
 from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
-from silt.config import LanguageModelConfig, TrainingConfig
+from silt.bpe import UnicodeBPE
+from silt.config import LanguageModelConfig, TrainingConfig, UnicodeBPEConfig
 from silt.data import DocumentDataset, PackedBatch, create_dataloader
 from silt.data.documents import (
     keep_probabilities,
@@ -103,7 +104,14 @@ def train(args: argparse.Namespace) -> None:
         )
     del rows
     counts = {"train": len(train_documents), "val": len(val_documents)}
-    tokenizer = CharacterTokenizer.from_documents(documents)
+    if isinstance(config.tokenizer, UnicodeBPEConfig):
+        tokenizer = UnicodeBPE.fit(
+            train_documents,
+            vocab_size=config.tokenizer.vocab_size,
+            character_coverage=config.tokenizer.character_coverage,
+        )
+    else:
+        tokenizer = CharacterTokenizer.from_documents(documents)
     train_dataset = DocumentDataset(
         train_documents, tokenizer, config.model.context_length
     )
@@ -132,7 +140,7 @@ def train(args: argparse.Namespace) -> None:
     metadata = {
         "config": model_config.model_dump(),
         "training": config.model_dump(),
-        "chars": tokenizer.chars,
+        "tokenizer": tokenizer.state_dict(),
         "version": version,
         "documents": counts,
         "params": params,

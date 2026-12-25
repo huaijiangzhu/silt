@@ -1,4 +1,9 @@
 {
+  "tokenizer": {
+    "type": "unicode_bpe",
+    "vocab_size": 6144,
+    "character_coverage": 0.999
+  },
   "model": {
     "n_layer": 2,
     "n_head": 4,

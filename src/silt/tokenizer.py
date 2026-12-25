@@ -39,6 +39,10 @@ class CharacterTokenizer:
         """Count both special tokens and characters."""
         return len(SpecialToken) + len(self.chars)
 
+    def state_dict(self) -> dict:
+        """Save the ordered alphabet for generation."""
+        return {"type": "character", "chars": self.chars}
+
     def encode(self, document: str) -> list[int]:
         """Encode one document including its start and end markers."""
         ids = [self._ids.get(ch, SpecialToken.UNK) for ch in GRAPHEME.findall(document)]

@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 import lance
 import pyarrow as pa
 
-from silt.generate import sample
+from silt.generate import restore_tokenizer, sample
 from silt.train import train
 
 
@@ -48,6 +48,10 @@ class TrainingTest(unittest.TestCase):
                 train(args)
             settings = json.loads((run / "config.json").read_text())
             self.assertEqual(settings["training"], preset)
+            self.assertEqual(settings["tokenizer"]["type"], "unicode_bpe")
+            self.assertEqual(settings["config"]["vocab_size"], 270)
+            restored = restore_tokenizer(settings)
+            self.assertEqual(restored.decode(restored.encode("新🙂")), "新🙂")
             self.assertIs(settings["config"]["tie_word_embeddings"], False)
             metrics = [
                 json.loads(line)
