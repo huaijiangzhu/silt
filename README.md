@@ -19,7 +19,7 @@ one character at a time, learning when to stop along with what to say.
 
 Run these commands from the project root with Python 3.12 and uv. Choose a
 new output directory each time. CPU is the default. Use `--device mps` on
-Apple Silicon or `--device cuda` on a compatible GPU host.
+Apple Silicon or `--device cuda --precision bf16` on a compatible GPU host.
 
 ```sh
 uv sync --locked
@@ -44,8 +44,10 @@ Exact copies stay together. `CharacterTokenizer` builds a shared alphabet from
 the selected documents and restores it from the checkpoint for generation.
 Each Unicode grapheme cluster, including a combined emoji, occupies one token.
 `DocumentDataset` splits each document into samples with one shared boundary
-token so every target is predicted once. PyTorch's `DataLoader` groups similar
-lengths and right-pads each batch. The loss ignores padding.
+token so every transition occurs once per selected document. The sampler
+shuffles whole samples and greedily fills a token budget. The collator shifts
+inputs and targets within each sample before concatenation. Positions restart
+at zero and cumulative offsets delimit causal attention. No padding is needed.
 
 ### Sampling a mixture
 
@@ -65,11 +67,33 @@ vocabulary unchanged. A separate seeded generator controls document selection.
 
 The default preset in `training/configs/default.json` uses 4 layers, 4 heads,
 width 64 and a 256-token context. Pass `--config training/configs/tiny.json`
-for a 10-step smoke test. Pydantic validates the preset after applying any
-`--steps`, `--batch-size`, `--seed` and `--context-length` overrides.
-The legacy `--block-size` flag still works. Set `validation_fraction` in the
-preset to change the holdout. Separate PyTorch generators control the split
-and batch order. Seeds from the old Python sampler produce different splits.
+for a 1,280-token smoke test. The mixed preset uses width 128, BF16 on CUDA,
+2,048 targets per batch and a total of 10 million targets. CPU and MPS use
+FP32 and run SDPA independently on each segment. Use `--precision fp32` to
+try the mixed preset locally. Attention probability dropout is fixed at zero
+for parity with PyTorch varlen. Embedding, projection and MLP dropout remain
+configurable.
+
+`--tokens-per-batch` replaces `--batch-size` and must cover `--context-length`.
+`--max-training-tokens` replaces `--steps`. Presets use `warmup_tokens` and
+`eval_interval_tokens` for the schedule. Validation runs after updates that
+cross an interval and at the end. The final batch is trimmed to the remaining
+target count. The tokenizer and holdout still use the complete selection.
+
+### GPU validation
+
+On a CUDA host with BF16 support, run the synthetic comparison before training.
+
+```sh
+uv run --locked --no-group archive python training/benchmark.py --device cuda
+uv run --locked --no-group archive python training/train.py --device cuda --precision bf16 --config training/configs/tiny.json --out runs/gpu-smoke
+```
+
+The benchmark checks logits, loss and parameter gradients with dropout off.
+It times forward and backward passes on the same preloaded samples, excluding
+the optimizer and data loading. Use `--device cpu` to exercise the reference
+implementation. Generation continues to use dense causal attention and accepts
+older checkpoints.
 
 ## Run artifacts
 
@@ -77,7 +101,7 @@ Use `--version` to pin the Lance snapshot. Each run writes four files to
 the output directory.
 
 - `config.json` records the effective settings, arguments (including sources), alphabet and snapshot.
-- `metrics.jsonl` tracks token-weighted training and validation cross-entropy.
+- `metrics.jsonl` records token counts, training throughput, loss, per-source validation loss, validation perplexity and peak CUDA memory.
 - `best.safetensors` stores the weights with the lowest validation loss.
 - `last.safetensors` stores the weights after the final optimizer step.
 

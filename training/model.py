@@ -1,7 +1,8 @@
-"""Small character-level language model. One document per sequence, right padding only."""
+"""Small character-level language model. Packed training and dense generation."""
 
 import torch
 from config import LanguageModelConfig
+from dataloader import PackedBatch
 from torch import nn
 from torch.nn import functional as F
 
@@ -18,20 +19,40 @@ class FullAttention(nn.Module):
         self.proj = nn.Linear(d, d, bias=False)
         self.drop = nn.Dropout(config.dropout)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        """Attend to earlier positions and merge the heads."""
-        batch_size, sequence_length, width = x.shape
-        q, k, v = (
-            a.view(
-                batch_size, sequence_length, self.num_heads, width // self.num_heads
-            ).transpose(1, 2)
-            for a in self.qkv(x).chunk(3, -1)
-        )
-        y = F.scaled_dot_product_attention(
-            q, k, v, is_causal=True, dropout_p=self.drop.p if self.training else 0.0
-        )
-        merged = y.transpose(1, 2).reshape(batch_size, sequence_length, width)
-        return self.drop(self.proj(merged))
+    def forward(
+        self, x: torch.Tensor, batch: PackedBatch | None = None
+    ) -> torch.Tensor:
+        """Use dense SDPA for generation and independent causal segments for training."""
+        q, k, v = self.qkv(x).view(*x.shape[:-1], 3, self.num_heads, -1).unbind(-3)
+        if batch is None:
+            y = causal_attention(q, k, v)
+        elif x.is_cuda:
+            from torch.nn.attention.varlen import varlen_attn
+
+            y = varlen_attn(
+                q,
+                k,
+                v,
+                cu_seq_q=batch.cu_seqlens,
+                cu_seq_k=batch.cu_seqlens,
+                max_q=batch.max_seqlen,
+                max_k=batch.max_seqlen,
+                window_size=(-1, 0),
+            )
+        else:
+            # Portable reference for small CPU/MPS tests. No global T x T mask.
+            lengths = batch.cu_seqlens.diff().tolist()
+            segments = zip(q.split(lengths), k.split(lengths), v.split(lengths))
+            y = torch.cat([causal_attention(*segment) for segment in segments])
+        return self.drop(self.proj(y.flatten(-2)))
+
+
+def causal_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+    """Apply SDPA to one sequence or a dense batch in token-major layout."""
+    output = F.scaled_dot_product_attention(
+        q.transpose(-3, -2), k.transpose(-3, -2), v.transpose(-3, -2), is_causal=True
+    )
+    return output.transpose(-3, -2)
 
 
 class TransformerBlock(nn.Module):
@@ -51,9 +72,11 @@ class TransformerBlock(nn.Module):
             nn.Dropout(config.dropout),
         )
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self, x: torch.Tensor, batch: PackedBatch | None = None
+    ) -> torch.Tensor:
         """Apply both residual updates."""
-        x = x + self.attn(self.ln1(x))
+        x = x + self.attn(self.ln1(x), batch)
         return x + self.mlp(self.ln2(x))
 
 
@@ -67,8 +90,8 @@ class LanguageModel(nn.Module):
         self.token = nn.Embedding(config.vocab_size, d)
         self.pos = nn.Embedding(config.context_length, d)
         self.drop = nn.Dropout(config.dropout)
-        self.blocks = nn.Sequential(
-            *(TransformerBlock(config) for _ in range(config.n_layer))
+        self.blocks = nn.ModuleList(
+            TransformerBlock(config) for _ in range(config.n_layer)
         )
         self.norm = nn.LayerNorm(d, bias=False)
         for p in self.parameters():
@@ -78,11 +101,18 @@ class LanguageModel(nn.Module):
             for p in (b.attn.proj.weight, b.mlp[2].weight):
                 nn.init.normal_(p, std=0.02 / (2 * config.n_layer) ** 0.5)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, inputs: torch.Tensor | PackedBatch) -> torch.Tensor:
         """Return logits for every input position."""
-        positions = torch.arange(x.size(1), device=x.device)
+        if isinstance(inputs, PackedBatch):
+            batch = inputs
+            x, positions = batch.input_ids, batch.position_ids
+        else:
+            batch = None
+            x = inputs
+            positions = torch.arange(x.size(1), device=x.device)
         embeddings = self.token(x) + self.pos(positions)
         hidden = self.drop(embeddings)
-        hidden = self.blocks(hidden)
+        for block in self.blocks:
+            hidden = block(hidden, batch)
         hidden = self.norm(hidden)
         return F.linear(hidden, self.token.weight)

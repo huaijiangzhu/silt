@@ -17,6 +17,7 @@
 !/training/configs/width128.json
 !/training/configs/mixed128.json
 !/training/train.py
+!/training/benchmark.py
 !/training/generate.py
 !/tests/
 /tests/*

@@ -1,11 +1,13 @@
 """Regression tests for training, configuration and checkpoints."""
 
+import argparse
+import io
 import itertools
 import json
 import sys
 import unittest
 from collections import Counter
-from collections.abc import Iterator
+from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -18,14 +20,15 @@ from safetensors.torch import load_file, save_file
 # Training scripts import sibling modules directly.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "training"))
 
+from benchmark import check_parity
 from config import LanguageModelConfig, TrainingConfig
 from corpus import keep_probabilities, load_documents, split_documents
-from dataloader import Batch, collate_next_token_batch, create_dataloader
+from dataloader import TokenBatchSampler, collate_packed_batch, create_dataloader
 from dataset import DocumentDataset
 from generate import sample
 from model import LanguageModel
 from tokenizer import CharacterTokenizer, SpecialToken
-from train import loss, repeat_epochs, save_checkpoint
+from train import loss, repeat_epochs, save_checkpoint, train
 
 
 class TrainingTest(unittest.TestCase):
@@ -60,7 +63,9 @@ class TrainingTest(unittest.TestCase):
                 TrainingConfig.model_validate({**values, "frequency_exponent": value})
         for value in (0, -1, 1.5, float("nan")):
             with self.assertRaises(ValidationError):
-                TrainingConfig.model_validate({**values, "source_weights": {"a": value}})
+                TrainingConfig.model_validate(
+                    {**values, "source_weights": {"a": value}}
+                )
 
     def test_mixture_probabilities(self) -> None:
         """Count repeated texts across sources before applying source weights."""
@@ -97,33 +102,88 @@ class TrainingTest(unittest.TestCase):
         self.assertEqual(len(subset), 3)
 
     def test_epoch_selection(self) -> None:
-        """Keep baseline batch order and apply selection before bucketing."""
+        """Pack the selected document only, including its final target."""
         docs = ["abc", "d", "ef"]
         tokenizer = CharacterTokenizer.from_documents(docs)
         dataset = DocumentDataset(docs, tokenizer, 2)
-
-        def batches(probabilities: torch.Tensor | None) -> Iterator[Batch]:
-            """Use the same shuffle seed in both paths."""
-            return repeat_epochs(
-                dataset,
-                2,
-                probabilities,
-                shuffle_rng=torch.Generator().manual_seed(43),
-                sampling_rng=torch.Generator().manual_seed(44),
+        selected = repeat_epochs(
+            dataset,
+            4,
+            torch.tensor([1.0, 0.0, 0.0]),
+            shuffle_rng=torch.Generator().manual_seed(43),
+            sampling_rng=torch.Generator().manual_seed(44),
+        )
+        for _ in range(2):
+            batch = next(selected)
+            self.assertCountEqual(
+                batch.target_ids.tolist(), tokenizer.encode("abc")[1:]
             )
 
-        baseline = create_dataloader(
-            dataset, 2, shuffle_rng=torch.Generator().manual_seed(43)
+    def test_token_sampler(self) -> None:
+        """Cover exact boundaries, partial tails and oversize samples."""
+        docs = ["ab", "c", "de", "fgh"]
+        dataset = DocumentDataset(docs, CharacterTokenizer.from_documents(docs), 4)
+        self.assertEqual(list(TokenBatchSampler(dataset, 5)), [[0, 1], [2], [3]])
+        with self.assertRaises(ValueError):
+            TokenBatchSampler(dataset, 3)
+
+    def test_packed_gradients(self) -> None:
+        """Compare unequal segments and a single-token tail with padded SDPA."""
+        config = LanguageModelConfig(
+            n_layer=2, n_head=2, n_embd=64, context_length=8, dropout=0, vocab_size=16
         )
-        actual = batches(None)
-        for _ in range(2):
-            for expected in baseline:
-                torch.testing.assert_close(next(actual), expected)
-        selected = batches(torch.tensor([1.0, 0.0, 0.0]))
-        expected_inputs, _ = collate_next_token_batch([dataset[0], dataset[1]])
-        for _ in range(2):
-            inputs, _ = next(selected)
-            self.assertCountEqual(inputs.tolist(), expected_inputs.tolist())
+        samples = [torch.tensor(s) for s in ([1, 4, 2], [1, 5, 6, 7, 2], [8, 2])]
+        model = LanguageModel(config)
+        check_parity(model, samples)
+        batch = collate_packed_batch(samples)
+        before = model(batch)
+        batch.input_ids[0] = 9
+        torch.testing.assert_close(before[2:], model(batch)[2:])
+        if torch.cuda.is_available() and torch.cuda.is_bf16_supported():
+            check_parity(model.cuda(), samples)
+
+    def test_token_budget(self) -> None:
+        """Train and reload on two synthetic sources with a partial final batch."""
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "data.lance"
+            run = Path(tmp) / "run"
+            lance.write_dataset(
+                pa.table(
+                    {
+                        "source": ["a", "b"] * 30,
+                        "text": [t for i in range(30) for t in (str(i), str(i))],
+                    }
+                ),
+                str(path),
+            )
+            args = argparse.Namespace(
+                config=Path(__file__).resolve().parents[1]
+                / "training/configs/tiny.json",
+                data=str(path),
+                version=None,
+                source=["a", "b"],
+                out=run,
+                device="cpu",
+                tokens_per_batch=128,
+                max_training_tokens=657,
+                precision=None,
+                seed=None,
+                context_length=None,
+            )
+            with redirect_stdout(io.StringIO()):
+                train(args)
+            metrics = [
+                json.loads(line)
+                for line in (run / "metrics.jsonl").read_text().splitlines()
+            ]
+            last = metrics[-1]
+            self.assertEqual(last["tokens_seen"], 657)
+            self.assertEqual(set(last["val_loss_by_source"]), {"a", "b"})
+            self.assertAlmostEqual(
+                last["val_loss"], sum(last["val_loss_by_source"].values()) / 2
+            )
+            self.assertAlmostEqual(last["lr"], 0.0001)
+            self.assertEqual(len(sample(run, 2, checkpoint="last")), 2)
 
     def test_tokenizer(self) -> None:
         """Preserve checkpoint order and ignore special tokens when decoding."""
@@ -149,15 +209,23 @@ class TrainingTest(unittest.TestCase):
             [SpecialToken.BOS, SpecialToken.UNK, SpecialToken.EOS],
         )
 
-    def test_collate_next_token_batch(self) -> None:
-        """Check the shift and padding for two different sample lengths."""
+    def test_collate_packed_batch(self) -> None:
+        """Check independent shifts, positions and offsets for two different sample lengths."""
         samples = [
             torch.tensor([SpecialToken.BOS, 4, 5, SpecialToken.EOS]),
             torch.tensor([SpecialToken.BOS, 6, SpecialToken.EOS]),
         ]
-        inputs, targets = collate_next_token_batch(samples)
-        self.assertEqual(inputs.tolist(), [[1, 4, 5], [1, 6, 2]])
-        self.assertEqual(targets.tolist(), [[4, 5, 2], [6, 2, 0]])
+        batch = collate_packed_batch(samples)
+        self.assertEqual(batch.input_ids.tolist(), [1, 4, 5, 1, 6])
+        self.assertEqual(batch.target_ids.tolist(), [4, 5, 2, 6, 2])
+        self.assertEqual(batch.position_ids.tolist(), [0, 1, 2, 0, 1])
+        self.assertEqual(batch.cu_seqlens.dtype, torch.int32)
+        self.assertEqual(batch.cu_seqlens.tolist(), [0, 3, 5])
+        self.assertEqual(batch.max_seqlen, 3)
+        self.assertEqual(batch.prefix(4).cu_seqlens.tolist(), [0, 3, 4])
+        self.assertEqual(batch.prefix(3).cu_seqlens.tolist(), [0, 3])
+        self.assertEqual(batch.prefix(2).max_seqlen, 2)
+        self.assertEqual(batch.prefix(2).target_ids.tolist(), [4, 5])
 
     def test_split_and_shuffle(self) -> None:
         """Check holdout size, epoch shuffling and stable validation order."""
@@ -168,21 +236,22 @@ class TrainingTest(unittest.TestCase):
         self.assertEqual(len(val), 2)
         tokenizer = CharacterTokenizer.from_documents(documents)
         dataset = DocumentDataset(train, tokenizer, 8)
-        val_loader = create_dataloader(DocumentDataset(val, tokenizer, 8), 2)
+        val_loader = create_dataloader(DocumentDataset(val, tokenizer, 8), 8)
 
         def epochs(seed: int) -> list[list[int]]:
             """Collect two passes with the same loader."""
             loader = create_dataloader(
                 dataset, 4, shuffle_rng=torch.Generator().manual_seed(seed)
             )
-            return [torch.cat([x[:, 1] for x, _ in loader]).tolist() for _ in range(2)]
+            return [torch.cat([b.input_ids for b in loader]).tolist() for _ in range(2)]
 
         first, second = epochs(1)
         self.assertEqual([first, second], epochs(1))
         self.assertNotEqual(first, second)
         self.assertNotEqual(first, epochs(2)[0])
         self.assertEqual(
-            [x.tolist() for x, _ in val_loader], [x.tolist() for x, _ in val_loader]
+            [b.input_ids.tolist() for b in val_loader],
+            [b.input_ids.tolist() for b in val_loader],
         )
 
     def test_source_selection(self) -> None:
@@ -240,12 +309,13 @@ class TrainingTest(unittest.TestCase):
         for split in (train, val):
             starts = Counter()
             dataset = DocumentDataset(split, tokenizer, context_length=2)
-            for x, y in create_dataloader(dataset, 3):
-                self.assertLessEqual(x.size(1), 2)
-                for a, b in zip(x.tolist(), y.tolist()):
-                    if a[0] == SpecialToken.BOS:
-                        starts[b[0]] += 1
-                    actual.update((u, v) for u, v in zip(a, b) if v != SpecialToken.PAD)
+            for batch in create_dataloader(dataset, 3):
+                self.assertLessEqual(batch.max_seqlen, 2)
+                self.assertLessEqual(batch.target_ids.numel(), 3)
+                for a, b in zip(batch.input_ids.tolist(), batch.target_ids.tolist()):
+                    if a == SpecialToken.BOS:
+                        starts[b] += 1
+                    actual[a, b] += 1
             self.assertIn(starts[ids["a"]], (0, 2))
         self.assertEqual(expected, actual)
 
@@ -284,12 +354,9 @@ class TrainingTest(unittest.TestCase):
         y = torch.tensor([[4, 5, SpecialToken.EOS], [4, 6, SpecialToken.EOS]])
         torch.testing.assert_close(model(x)[0, :2], model(x)[1, :2])
 
-        def padded(a: torch.Tensor) -> torch.Tensor:
-            """Append two padding positions."""
-            return torch.nn.functional.pad(a, (0, 2), value=SpecialToken.PAD)
-
-        torch.testing.assert_close(loss(model, x, y), loss(model, padded(x), padded(y)))
-        loss(model, x, y).backward()
+        batch = collate_packed_batch([torch.cat((a, b[-1:])) for a, b in zip(x, y)])
+        torch.testing.assert_close(model(batch), model(x).flatten(0, 1))
+        loss(model, batch).backward()
         self.assertTrue(all(torch.isfinite(p.grad).all() for p in model.parameters()))
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "test.safetensors"

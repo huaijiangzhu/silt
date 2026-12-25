@@ -1,79 +1,114 @@
-"""Group similar lengths and collate next-token prediction batches."""
+"""Batch independent sequences by target count, without padding."""
 
 from collections.abc import Iterator
+from dataclasses import dataclass
 
 import torch
-from tokenizer import SpecialToken
-from torch.nn.utils.rnn import pad_sequence
 from torch.utils.data import DataLoader, Dataset, Sampler
 
-type Batch = tuple[torch.Tensor, torch.Tensor]
+
+@dataclass(frozen=True)
+class PackedBatch:
+    """Flat next-token pairs and the boundaries shared by all attention layers."""
+
+    input_ids: torch.Tensor
+    target_ids: torch.Tensor
+    position_ids: torch.Tensor
+    cu_seqlens: torch.Tensor
+    max_seqlen: int
+
+    def to(self, device: str) -> "PackedBatch":
+        """Move all four tensors together, retaining the host-side maximum."""
+        return PackedBatch(
+            self.input_ids.to(device),
+            self.target_ids.to(device),
+            self.position_ids.to(device),
+            self.cu_seqlens.to(device),
+            self.max_seqlen,
+        )
+
+    def prefix(self, tokens: int) -> "PackedBatch":
+        """Trim the final CPU batch to the exact remaining training budget."""
+        if tokens < 1:
+            raise ValueError("Expected a positive token budget")
+        if tokens >= self.input_ids.numel():
+            return self
+        ends = self.cu_seqlens[self.cu_seqlens < tokens]
+        offsets = torch.cat([ends, ends.new_tensor([tokens])])
+        return PackedBatch(
+            self.input_ids[:tokens],
+            self.target_ids[:tokens],
+            self.position_ids[:tokens],
+            offsets,
+            int(offsets.diff().max()),
+        )
 
 
-def get_length_bucket(sequence_length: int) -> int:
-    """Group input lengths by the smallest power of two that fits them."""
-    return (sequence_length - 1).bit_length()
-
-
-class LengthBatchSampler(Sampler[list[int]]):
-    """Group sample indices by length, optionally reshuffling each epoch."""
+class TokenBatchSampler(Sampler[list[int]]):
+    """Pack shuffled whole samples greedily under a target-token cap."""
 
     def __init__(
-        self, dataset: Dataset[torch.Tensor], batch_size: int, rng: torch.Generator | None
+        self,
+        dataset: Dataset[torch.Tensor],
+        tokens_per_batch: int,
+        rng: torch.Generator | None = None,
     ) -> None:
-        """Cache the power-of-two length bucket for each input sequence."""
-        if batch_size < 1:
-            raise ValueError("batch_size must be positive")
-        self.buckets = [get_length_bucket(len(sample) - 1) for sample in dataset]
-        self.batch_size = batch_size
+        """Cache prediction lengths, excluding each sample's extra input token."""
+        self.lengths = [len(sample) - 1 for sample in dataset]
+        if tokens_per_batch < 1 or any(
+            not 1 <= n <= tokens_per_batch for n in self.lengths
+        ):
+            raise ValueError("Each sample must fit the positive batch budget")
+        self.tokens_per_batch = tokens_per_batch
         self.rng = rng
 
-    def __len__(self) -> int:
-        """Count batches including a partially filled final batch."""
-        return (len(self.buckets) + self.batch_size - 1) // self.batch_size
-
     def __iter__(self) -> Iterator[list[int]]:
-        """Shuffle within buckets and across batches only for training."""
-        size = len(self.buckets)
+        """Keep validation order fixed and emit the partial tail once."""
+        size = len(self.lengths)
         indices = (
-            list(range(size))
+            range(size)
             if self.rng is None
             else torch.randperm(size, generator=self.rng).tolist()
         )
-        indices.sort(key=self.buckets.__getitem__)
-        order = (
-            range(len(self))
-            if self.rng is None
-            else torch.randperm(len(self), generator=self.rng).tolist()
-        )
-        for batch in order:
-            start = batch * self.batch_size
-            yield indices[start : start + self.batch_size]
+        batch = []
+        count = 0
+        for index in indices:
+            length = self.lengths[index]
+            if count + length > self.tokens_per_batch:
+                yield batch
+                batch = []
+                count = 0
+            batch.append(index)
+            count += length
+        if batch:
+            yield batch
 
 
-def collate_next_token_batch(samples: list[torch.Tensor]) -> Batch:
-    """Right-pad samples and align each input with its next-token target.
-
-    Both tensors have shape (batch_size, sequence_length), where sequence_length
-    is the longest sample length minus one. The loss ignores PAD targets.
-    """
-    padded = pad_sequence(samples, batch_first=True, padding_value=SpecialToken.PAD)
-    inputs = padded[:, :-1]
-    targets = padded[:, 1:]
-    return inputs, targets
+def collate_packed_batch(samples: list[torch.Tensor]) -> PackedBatch:
+    """Shift inside each sample, then concatenate and restart positions at zero."""
+    lengths = torch.tensor([len(s) - 1 for s in samples], dtype=torch.int32)
+    offsets = torch.zeros(len(samples) + 1, dtype=torch.int32)
+    torch.cumsum(lengths, dim=0, out=offsets[1:])
+    positions = torch.arange(int(offsets[-1])) - offsets[:-1].repeat_interleave(lengths)
+    return PackedBatch(
+        torch.cat([s[:-1] for s in samples]),
+        torch.cat([s[1:] for s in samples]),
+        positions,
+        offsets,
+        int(lengths.max()),
+    )
 
 
 def create_dataloader(
     dataset: Dataset[torch.Tensor],
-    batch_size: int,
+    tokens_per_batch: int,
     *,
     shuffle_rng: torch.Generator | None = None,
-) -> DataLoader[Batch]:
-    """Pass a shuffle generator for training or omit it for stable validation."""
+) -> DataLoader[PackedBatch]:
+    """Use separate generators for sample order and DataLoader worker seeds."""
     return DataLoader(
         dataset,
-        batch_sampler=LengthBatchSampler(dataset, batch_size, shuffle_rng),
-        collate_fn=collate_next_token_batch,
-        # Keep DataLoader's worker seed draws separate from dropout and shuffling.
+        batch_sampler=TokenBatchSampler(dataset, tokens_per_batch, shuffle_rng),
+        collate_fn=collate_packed_batch,
         generator=torch.Generator(),
     )
