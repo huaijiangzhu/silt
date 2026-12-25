@@ -24,8 +24,8 @@ Apple Silicon or `--device cuda --precision bf16` on a compatible GPU host.
 ```sh
 uv sync --locked
 uv run --locked python -m unittest discover -s tests
-uv run --locked python training/train.py --out runs/silt-001
-uv run --locked python training/generate.py runs/silt-001 --count 5
+uv run --locked silt-train --out runs/silt-001
+uv run --locked silt-generate runs/silt-001 --count 5
 ```
 
 The default sync includes local archiving dependencies. On a training-only host,
@@ -33,7 +33,12 @@ add `--no-group archive` to both `uv sync` and `uv run`.
 
 ## Training data
 
-One Lance table, `data/documents.lance`, stores `id`, `source`, `timestamp` and
+The `silt.data` package in `src/silt/data/` handles documents, sampling and
+batching. Keep local files under the ignored `datasets/` directory. For an
+existing checkout, rename the old root `data/` directory to `datasets/` if the
+destination does not already exist. Use `--data` for another Lance path.
+
+One Lance table, `datasets/documents.lance`, stores `id`, `source`, `timestamp` and
 `text` for all documents. Training defaults to the primary account. Pass
 `--source essay` for one source, `--source essay paper` for several, or
 `--source all` for the entire snapshot. Lance filters by source and loads only
@@ -51,7 +56,7 @@ at zero and cumulative offsets delimit causal attention. No padding is needed.
 
 ### Sampling a mixture
 
-Use `--config training/configs/mixed128.json` with a selection that includes
+Use `--config configs/mixed128.json` with a selection that includes
 the source named in `source_weights`. At the start of each epoch, each training
 document is kept independently with probability
 `source_weight / frequency ** frequency_exponent`. Frequency counts exact text
@@ -65,8 +70,8 @@ vocabulary unchanged. A separate seeded generator controls document selection.
 
 ## Model and training settings
 
-The default preset in `training/configs/default.json` uses 4 layers, 4 heads,
-width 64 and a 256-token context. Pass `--config training/configs/tiny.json`
+The default preset in `configs/default.json` uses 4 layers, 4 heads,
+width 64 and a 256-token context. Pass `--config configs/tiny.json`
 for a 1,280-token smoke test. The mixed preset uses width 128, BF16 on CUDA,
 2,048 targets per batch and a total of 10 million targets. CPU and MPS use
 FP32 and run SDPA independently on each segment. Use `--precision fp32` to
@@ -85,8 +90,8 @@ target count. The tokenizer and holdout still use the complete selection.
 On a CUDA host with BF16 support, run the synthetic comparison before training.
 
 ```sh
-uv run --locked --no-group archive python training/benchmark.py --device cuda
-uv run --locked --no-group archive python training/train.py --device cuda --precision bf16 --config training/configs/tiny.json --out runs/gpu-smoke
+uv run --locked --no-group archive python -m benchmarks.attention --device cuda
+uv run --locked --no-group archive silt-train --device cuda --precision bf16 --config configs/tiny.json --out runs/gpu-smoke
 ```
 
 The benchmark checks logits, loss and parameter gradients with dropout off.
@@ -112,7 +117,7 @@ only contain the best checkpoint. Keep these files and generated samples private
 
 ## Local archive
 
-Keep source exports in `data/<source>/raw/`. Preserve originals, record provenance and checksums, and keep derived text separate. Document gaps in coverage. Distinguish personal writing from quoted material, collaborative writing, and generated responses.
+Keep source exports in `datasets/<source>/raw/`. Preserve originals, record provenance and checksums, and keep derived text separate. Document gaps in coverage. Distinguish personal writing from quoted material, collaborative writing, and generated responses.
 
 ## Privacy
 

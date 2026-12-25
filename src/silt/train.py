@@ -10,15 +10,19 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import torch
-from config import LanguageModelConfig, TrainingConfig
-from corpus import keep_probabilities, load_source_documents, split_documents
-from dataloader import PackedBatch, create_dataloader
-from dataset import DocumentDataset
-from model import LanguageModel
 from safetensors.torch import load_file, save_file
-from tokenizer import CharacterTokenizer
 from torch.nn import functional as F
 from torch.utils.data import DataLoader
+
+from silt.config import LanguageModelConfig, TrainingConfig
+from silt.data import DocumentDataset, PackedBatch, create_dataloader
+from silt.data.documents import (
+    keep_probabilities,
+    load_source_documents,
+    split_documents,
+)
+from silt.models import LanguageModel
+from silt.tokenizer import CharacterTokenizer
 
 
 def loss(
@@ -263,10 +267,11 @@ def save_checkpoint(path: Path, model: LanguageModel, step: int) -> None:
     tmp.replace(path)
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Parse command-line arguments and run the train command."""
     os.umask(0o077)
     parser = argparse.ArgumentParser()
-    parser.add_argument("--data", default="data/documents.lance")
+    parser.add_argument("--data", default="datasets/documents.lance")
     parser.add_argument("--version", type=int)
     parser.add_argument(
         "--source",
@@ -275,9 +280,7 @@ if __name__ == "__main__":
         help="One or more source names, or 'all' for the entire snapshot (default: weibo)",
     )
     parser.add_argument("--out", type=Path, required=True)
-    parser.add_argument(
-        "--config", type=Path, default=Path(__file__).parent / "configs/default.json"
-    )
+    parser.add_argument("--config", type=Path, default=Path("configs/default.json"))
     parser.add_argument("--max-training-tokens", type=int)
     parser.add_argument("--precision", choices=["fp32", "bf16"])
     parser.add_argument("--tokens-per-batch", type=int)
@@ -285,3 +288,7 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int)
     parser.add_argument("--device", default="cpu", choices=["cpu", "mps", "cuda"])
     train(parser.parse_args())
+
+
+if __name__ == "__main__":
+    main()

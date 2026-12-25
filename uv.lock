@@ -847,8 +847,9 @@ wheels = [
 [[package]]
 name = "silt"
 version = "0.1.0"
-source = { virtual = "." }
+source = { editable = "." }
 dependencies = [
+    { name = "numpy" },
     { name = "pyarrow" },
     { name = "pydantic" },
     { name = "pylance" },
@@ -867,6 +868,7 @@ archive = [
 
 [package.metadata]
 requires-dist = [
+    { name = "numpy", specifier = "==2.5.5" },
     { name = "pyarrow", specifier = "==27.0.0" },
     { name = "pydantic", specifier = "==2.14.4" },
     { name = "pylance", specifier = "==15.0.0" },

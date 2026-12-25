@@ -1,7 +1,6 @@
 import argparse
 import io
 import json
-import sys
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -10,10 +9,8 @@ from tempfile import TemporaryDirectory
 import lance
 import pyarrow as pa
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "training"))
-
-from generate import sample
-from train import train
+from silt.generate import sample
+from silt.train import train
 
 
 class TrainingTest(unittest.TestCase):
@@ -34,8 +31,7 @@ class TrainingTest(unittest.TestCase):
                 str(path),
             )
             args = argparse.Namespace(
-                config=Path(__file__).resolve().parents[1]
-                / "training/configs/tiny.json",
+                config=Path(__file__).resolve().parents[1] / "configs/tiny.json",
                 data=str(path),
                 version=None,
                 source=["a", "b"],

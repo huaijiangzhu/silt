@@ -5,12 +5,13 @@ import json
 import time
 
 import torch
-from config import LanguageModelConfig
-from dataloader import PackedBatch, collate_packed_batch
-from model import LanguageModel
-from tokenizer import SpecialToken
 from torch.nn import functional as F
 from torch.nn.utils.rnn import pad_sequence
+
+from silt.config import LanguageModelConfig
+from silt.data import PackedBatch, collate_packed_batch
+from silt.models import LanguageModel
+from silt.tokenizer import SpecialToken
 
 
 def run_step(

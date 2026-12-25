@@ -1,4 +1,3 @@
-import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -6,14 +5,12 @@ from tempfile import TemporaryDirectory
 import torch
 from safetensors.torch import load_file, save_file
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "training"))
-
-from benchmark import check_parity
-from config import LanguageModelConfig
-from dataloader import collate_packed_batch
-from model import LanguageModel
-from tokenizer import SpecialToken
-from train import loss
+from benchmarks.attention import check_parity
+from silt.config import LanguageModelConfig
+from silt.data import collate_packed_batch
+from silt.models import LanguageModel
+from silt.tokenizer import SpecialToken
+from silt.train import loss
 
 
 class LanguageModelTest(unittest.TestCase):
