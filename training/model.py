@@ -1,5 +1,8 @@
 """Small character-level language model. Packed training and batched generation."""
 
+from collections.abc import Callable
+from typing import Self
+
 import torch
 from config import LanguageModelConfig
 from dataloader import SequencePacking
@@ -125,25 +128,56 @@ class Transformer(nn.Module):
 
 
 class LanguageModel(nn.Module):
-    """Predict the next character with shared input and output weights."""
+    """Predict the next token with a bias-free vocabulary projection."""
 
     def __init__(self, config: LanguageModelConfig) -> None:
-        """Use the transformer's token embeddings as the language modeling head."""
+        """Optionally share the LM head with the input token embedding table."""
         super().__init__()
         self.transformer = Transformer(config)
+        self.tie_word_embeddings = config.tie_word_embeddings
+        # Keep the CPU dropout stream identical across head ablations.
+        with torch.random.fork_rng(devices=[]):
+            self.lm_head = nn.Linear(config.n_embd, config.vocab_size, bias=False)
+            if self.tie_word_embeddings:
+                self.lm_head.weight = self.transformer.token_embedding.weight
+            else:
+                nn.init.normal_(self.lm_head.weight, std=0.02)
+
+    def _apply(
+        self, fn: Callable[[torch.Tensor], torch.Tensor], recurse: bool = True
+    ) -> Self:
+        """Restore the alias when device or dtype conversion replaces Parameters."""
+        super()._apply(fn, recurse=recurse)
+        if self.tie_word_embeddings:
+            self.lm_head.weight = self.transformer.token_embedding.weight
+        return self
+
+    def load_checkpoint_weights(self, weights: dict[str, torch.Tensor]) -> None:
+        """Read current and legacy checkpoints, checking the expected head mode."""
+        weights = weights.copy()
+        if "token.weight" in weights:
+            weights = {f"transformer.{key}": value for key, value in weights.items()}
+        if "transformer.token.weight" in weights:
+            weights["transformer.token_embedding.weight"] = weights.pop(
+                "transformer.token.weight"
+            )
+            weights["transformer.position_embedding.weight"] = weights.pop(
+                "transformer.pos.weight"
+            )
+        if self.tie_word_embeddings:
+            if "lm_head.weight" in weights:
+                raise ValueError("Unexpected independent LM head for a tied model")
+            weights["lm_head.weight"] = weights["transformer.token_embedding.weight"]
+        self.load_state_dict(weights)
 
     def forward(
         self, input_ids: torch.Tensor, *, packing: SequencePacking | None = None
     ) -> torch.Tensor:
         """Score every token in a [B, S] batch or a packed [T] stream."""
         hidden = self.transformer(input_ids, packing=packing)
-        return self.tied_lm_head(hidden)
+        return self.lm_head(hidden)
 
     def next_token_logits(self, input_ids: torch.Tensor) -> torch.Tensor:
         """Project only the final position of each equal-length prefix."""
         hidden = self.transformer(input_ids)
-        return self.tied_lm_head(hidden[:, -1])
-
-    def tied_lm_head(self, hidden_states: torch.Tensor) -> torch.Tensor:
-        """Project onto the vocabulary using the input embedding table."""
-        return F.linear(hidden_states, self.transformer.token_embedding.weight)
+        return self.lm_head(hidden[:, -1])

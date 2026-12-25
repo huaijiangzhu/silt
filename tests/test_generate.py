@@ -44,8 +44,9 @@ class GenerationTest(unittest.TestCase):
         model = LanguageModel(config)
         with TemporaryDirectory() as tmp, torch.random.fork_rng(devices=[]):
             run = Path(tmp)
+            legacy_config = config.model_dump(exclude={"tie_word_embeddings"})
             (run / "config.json").write_text(
-                json.dumps({"config": config.model_dump(), "chars": ["a", "b"]})
+                json.dumps({"config": legacy_config, "chars": ["a", "b"]})
             )
             save_checkpoint(run / "last.safetensors", model, 2)
             torch.manual_seed(42)

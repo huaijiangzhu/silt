@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import torch
-from safetensors.torch import load_file, save_file
+from safetensors.torch import load_file
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "training"))
 
@@ -13,7 +13,7 @@ from config import LanguageModelConfig
 from dataloader import collate_packed_batch
 from model import LanguageModel, Transformer
 from tokenizer import SpecialToken
-from train import loss
+from train import loss, save_checkpoint
 
 
 class LanguageModelTest(unittest.TestCase):
@@ -40,22 +40,65 @@ class LanguageModelTest(unittest.TestCase):
         self.assertEqual(packed.shape, (5, 16))
         torch.testing.assert_close(packed, torch.cat([hidden[0], hidden[1, :2]]))
 
-    def test_tied_lm_head(self) -> None:
-        """An output-only backward pass must send gradients to the input embedding table."""
+    def test_lm_head_ablation(self) -> None:
+        """Only tied heads route output gradients into the embedding parameter."""
+        counts = []
+        for tied in (True, False):
+            config = LanguageModelConfig(
+                n_layer=1,
+                n_head=1,
+                n_embd=8,
+                context_length=4,
+                dropout=0,
+                vocab_size=6,
+                tie_word_embeddings=tied,
+            )
+            model = LanguageModel(config)
+            counts.append(sum(p.numel() for p in model.parameters()))
+            weight = model.transformer.token_embedding.weight
+            self.assertIsInstance(model.lm_head, torch.nn.Linear)
+            self.assertIs(model.lm_head.weight is weight, tied)
+            model.lm_head(torch.ones(1, config.n_embd)).sum().backward()
+            torch.testing.assert_close(
+                model.lm_head.weight.grad, torch.ones_like(weight)
+            )
+            if tied:
+                self.assertIs(weight.grad, model.lm_head.weight.grad)
+            else:
+                self.assertIsNone(weight.grad)
+            # Moving to meta forces parameter replacement even on CPU-only hosts.
+            model.to("meta")
+            self.assertIs(
+                model.lm_head.weight is model.transformer.token_embedding.weight, tied
+            )
+        self.assertEqual(counts[1] - counts[0], config.vocab_size * config.n_embd)
+
+    def test_head_checkpoint(self) -> None:
+        """Save only independent output weights and strictly reload both modes."""
         config = LanguageModelConfig(
             n_layer=1, n_head=1, n_embd=8, context_length=4, dropout=0, vocab_size=6
         )
-        model = LanguageModel(config)
-        weight = model.transformer.token_embedding.weight
-        hidden = torch.ones(1, config.n_embd)
-        model.tied_lm_head(hidden).sum().backward()
-        torch.testing.assert_close(weight.grad, torch.ones_like(weight))
-        keys = [
-            key
-            for key, value in model.state_dict().items()
-            if value.shape == weight.shape
-        ]
-        self.assertEqual(keys, ["transformer.token_embedding.weight"])
+        self.assertTrue(config.tie_word_embeddings)
+        rows = torch.tensor([[1, 4, 5]])
+        for tied in (True, False):
+            config = config.model_copy(update={"tie_word_embeddings": tied})
+            model = LanguageModel(config)
+            with TemporaryDirectory() as tmp:
+                path = Path(tmp) / "weights.safetensors"
+                save_checkpoint(path, model, 1)
+                weights = load_file(path)
+            self.assertEqual("lm_head.weight" in weights, not tied)
+            clone = LanguageModel(config)
+            clone.load_checkpoint_weights(weights)
+            self.assertIs(
+                clone.lm_head.weight is clone.transformer.token_embedding.weight, tied
+            )
+            torch.testing.assert_close(model(rows), clone(rows))
+            other = LanguageModel(
+                config.model_copy(update={"tie_word_embeddings": not tied})
+            )
+            with self.assertRaises((RuntimeError, ValueError)):
+                other.load_checkpoint_weights(weights)
 
     def test_causality_padding_and_checkpoint(self) -> None:
         """Load legacy block_size metadata and verify causal logits and loss."""
@@ -82,9 +125,9 @@ class LanguageModelTest(unittest.TestCase):
         self.assertTrue(all(torch.isfinite(p.grad).all() for p in model.parameters()))
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "test.safetensors"
-            save_file(model.state_dict(), path)
+            save_checkpoint(path, model, 1)
             clone = LanguageModel(config)
-            clone.load_state_dict(load_file(path))
+            clone.load_checkpoint_weights(load_file(path))
             torch.testing.assert_close(model(x), clone(x))
 
     def test_sequence_boundaries(self) -> None:

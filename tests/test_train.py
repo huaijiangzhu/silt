@@ -46,9 +46,12 @@ class TrainingTest(unittest.TestCase):
                 precision=None,
                 seed=None,
                 context_length=None,
+                tie_word_embeddings=False,
             )
             with redirect_stdout(io.StringIO()):
                 train(args)
+            settings = json.loads((run / "config.json").read_text())
+            self.assertIs(settings["config"]["tie_word_embeddings"], False)
             metrics = [
                 json.loads(line)
                 for line in (run / "metrics.jsonl").read_text().splitlines()
