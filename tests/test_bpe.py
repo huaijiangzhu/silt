@@ -6,14 +6,26 @@ import unittest
 import torch
 from pydantic import ValidationError
 
-from silt.bpe import ALPHABET_START, BYTE_START, UnicodeBPE
 from silt.config import UnicodeBPEConfig
-from silt.generate import mask_invalid_utf8, restore_tokenizer
-from silt.tokenizer import SpecialToken
+from silt.generate import mask_invalid_utf8
+from silt.tokenizers import SpecialToken, UnicodeBPE, fit_tokenizer, restore_tokenizer
+from silt.tokenizers.unicode_bpe import ALPHABET_START, BYTE_START
 
 
 class UnicodeBPETest(unittest.TestCase):
     """Fit small vocabularies with known token boundaries."""
+
+    def test_training_alphabet(self) -> None:
+        """A validation-only grapheme must fall back to bytes even at full coverage."""
+        tokenizer = fit_tokenizer(
+            UnicodeBPEConfig(type="unicode_bpe", vocab_size=300, character_coverage=1),
+            train_documents=["甲"],
+            all_documents=["甲", "乙"],
+        )
+        self.assertEqual(tokenizer.vocab_size, ALPHABET_START + 1)
+        self.assertEqual(
+            tokenizer.encode("乙")[1:-1], [BYTE_START + b for b in "乙".encode()]
+        )
 
     def test_alphabet_and_bytes(self) -> None:
         """Keep a frequent emoji intact and round-trip rare and unseen Unicode."""

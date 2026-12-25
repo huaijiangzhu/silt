@@ -8,7 +8,7 @@ from typing import Self
 
 import regex
 
-from silt.tokenizer import GRAPHEME, SpecialToken
+from silt.tokenizers.common import GRAPHEME, SpecialToken
 
 BYTE_START = len(SpecialToken)
 ALPHABET_START = BYTE_START + 256

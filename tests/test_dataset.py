@@ -10,7 +10,7 @@ import torch
 
 from silt.data import DocumentDataset, create_dataloader
 from silt.data.documents import load_documents, split_documents
-from silt.tokenizer import CharacterTokenizer, SpecialToken
+from silt.tokenizers import CharacterTokenizer, SpecialToken
 
 
 class DocumentDatasetTest(unittest.TestCase):

@@ -7,22 +7,10 @@ from pathlib import Path
 import torch
 from safetensors.torch import load_file
 
-from silt.bpe import BYTE_START, UnicodeBPE
 from silt.config import LanguageModelConfig
 from silt.models import LanguageModel
-from silt.tokenizer import CharacterTokenizer, SpecialToken
-
-
-def restore_tokenizer(meta: dict) -> CharacterTokenizer | UnicodeBPE:
-    """Load the fitted tokenizer or an older character checkpoint."""
-    if "tokenizer" not in meta:
-        return CharacterTokenizer(meta["chars"])
-    state = meta["tokenizer"]
-    if state["type"] == "character":
-        return CharacterTokenizer(state["chars"])
-    if state["type"] == "unicode_bpe":
-        return UnicodeBPE(state["alphabet"], state["merges"])
-    raise ValueError("Unknown tokenizer type")
+from silt.tokenizers import SpecialToken, UnicodeBPE, restore_tokenizer
+from silt.tokenizers.unicode_bpe import BYTE_START
 
 
 def _continuation_range(tail: list[int]) -> tuple[int, int] | None:

@@ -9,7 +9,7 @@ from silt.data import (
     create_dataloader,
 )
 from silt.data.documents import split_documents
-from silt.tokenizer import CharacterTokenizer, SpecialToken
+from silt.tokenizers import CharacterTokenizer, SpecialToken
 from silt.train import repeat_epochs
 
 

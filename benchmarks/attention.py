@@ -11,7 +11,7 @@ from torch.nn.utils.rnn import pad_sequence
 from silt.config import LanguageModelConfig
 from silt.data import SequencePacking, collate_packed_batch
 from silt.models import LanguageModel
-from silt.tokenizer import SpecialToken
+from silt.tokenizers import SpecialToken
 
 
 def run_step(

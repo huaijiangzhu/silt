@@ -9,7 +9,8 @@ from tempfile import TemporaryDirectory
 import lance
 import pyarrow as pa
 
-from silt.generate import restore_tokenizer, sample
+from silt.generate import sample
+from silt.tokenizers import restore_tokenizer
 from silt.train import train
 
 

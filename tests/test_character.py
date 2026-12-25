@@ -1,10 +1,25 @@
 import unittest
 
-from silt.tokenizer import CharacterTokenizer, SpecialToken
+from silt.config import CharacterConfig
+from silt.tokenizers import (
+    CharacterTokenizer,
+    SpecialToken,
+    fit_tokenizer,
+    restore_tokenizer,
+)
 
 
-class TokenizerTest(unittest.TestCase):
+class CharacterTokenizerTest(unittest.TestCase):
     """Check grapheme boundaries and token IDs."""
+
+    def test_shared_alphabet(self) -> None:
+        """Keep validation-only graphemes in the original character baseline."""
+        tokenizer = fit_tokenizer(
+            CharacterConfig(), train_documents=["甲"], all_documents=["甲", "乙"]
+        )
+        restored = restore_tokenizer({"tokenizer": tokenizer.state_dict()})
+        self.assertEqual(restored.decode(restored.encode("乙")), "乙")
+        self.assertEqual(restored.vocab_size, 6)
 
     def test_tokenizer(self) -> None:
         """Preserve checkpoint order and ignore special tokens when decoding."""

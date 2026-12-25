@@ -12,6 +12,8 @@
 !/src/silt/data/*.py
 !/src/silt/models/
 !/src/silt/models/*.py
+!/src/silt/tokenizers/
+!/src/silt/tokenizers/*.py
 !/configs/
 /configs/*
 !/configs/default.json
