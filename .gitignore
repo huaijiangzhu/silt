@@ -22,7 +22,7 @@
 !/tests/
 /tests/*
 !/tests/__init__.py
-!/tests/test_training.py
+!/tests/test_*.py
 !/pyproject.toml
 !/uv.lock
 !/.python-version
