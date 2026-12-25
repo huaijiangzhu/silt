@@ -6,10 +6,10 @@ from tempfile import TemporaryDirectory
 import torch
 from safetensors.torch import save_file
 
+from silt.checkpoint import save_checkpoint
 from silt.config import LanguageModelConfig
 from silt.generate import sample
 from silt.models import LanguageModel
-from silt.train import save_checkpoint
 
 
 class GenerationTest(unittest.TestCase):

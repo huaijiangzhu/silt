@@ -3,10 +3,10 @@
 from collections.abc import Iterable, Sequence
 from typing import Self
 
-from silt.tokenizers.common import GRAPHEME, SpecialToken
+from silt.tokenizers.common import GRAPHEME, SpecialToken, Tokenizer
 
 
-class CharacterTokenizer:
+class CharacterTokenizer(Tokenizer):
     """Map Unicode grapheme clusters to IDs after the reserved special tokens."""
 
     def __init__(self, chars: Sequence[str]) -> None:

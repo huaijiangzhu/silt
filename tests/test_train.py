@@ -10,7 +10,7 @@ import lance
 import pyarrow as pa
 
 from silt.generate import sample
-from silt.tokenizers import restore_tokenizer
+from silt.tokenizers import load_tokenizer
 from silt.train import train
 
 
@@ -48,12 +48,17 @@ class TrainingTest(unittest.TestCase):
             with redirect_stdout(io.StringIO()):
                 train(args)
             settings = json.loads((run / "config.json").read_text())
-            self.assertEqual(settings["training"], preset)
-            self.assertEqual(settings["tokenizer"]["type"], "unicode_bpe")
-            self.assertEqual(settings["config"]["vocab_size"], 270)
-            restored = restore_tokenizer(settings)
+            self.assertEqual(settings, preset)
+            metadata = json.loads((run / "metadata.json").read_text())
+            self.assertNotIn("tokenizer", metadata)
+            self.assertEqual(metadata["version"], 1)
+            self.assertEqual(metadata["documents"], {"train": 58, "val": 2})
+            restored = load_tokenizer(run / "tokenizer.json")
+            self.assertEqual(restored.vocab_size, 270)
             self.assertEqual(restored.decode(restored.encode("新🙂")), "新🙂")
-            self.assertIs(settings["config"]["tie_word_embeddings"], False)
+            for name in ("best", "last"):
+                self.assertTrue((run / "checkpoints" / f"{name}.safetensors").is_file())
+                self.assertEqual(len(sample(run, 2, checkpoint=name)), 2)
             metrics = [
                 json.loads(line)
                 for line in (run / "metrics.jsonl").read_text().splitlines()
@@ -68,4 +73,3 @@ class TrainingTest(unittest.TestCase):
                 last["val_loss"], sum(last["val_loss_by_source"].values()) / 2
             )
             self.assertAlmostEqual(last["lr"], 0.0001)
-            self.assertEqual(len(sample(run, 2, checkpoint="last")), 2)

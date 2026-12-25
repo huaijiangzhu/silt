@@ -1,15 +1,12 @@
 """Generate from BOS, with no access to training documents."""
 
 import argparse
-import json
 from pathlib import Path
 
 import torch
-from safetensors.torch import load_file
 
-from silt.config import LanguageModelConfig
-from silt.models import LanguageModel
-from silt.tokenizers import SpecialToken, UnicodeBPE, restore_tokenizer
+from silt.checkpoint import CheckpointManager
+from silt.tokenizers import SpecialToken, UnicodeBPE
 from silt.tokenizers.unicode_bpe import BYTE_START
 
 
@@ -61,19 +58,12 @@ def sample(
     run: Path, count: int, temperature: float = 0.85, *, checkpoint: str = "best"
 ) -> list[str]:
     """Sample independent documents until EOS or the context limit."""
-    if checkpoint not in ("best", "last"):
-        raise ValueError("Choose best or last checkpoint")
-    meta = json.loads((run / "config.json").read_text())
-    config = LanguageModelConfig.model_validate(meta["config"])
-    tokenizer = restore_tokenizer(meta)
-    if tokenizer.vocab_size != config.vocab_size:
-        raise ValueError("Checkpoint vocabulary size mismatch")
-    model = LanguageModel(config)
-    weights = load_file(run / f"{checkpoint}.safetensors")
-    model.load_checkpoint_weights(weights)
+    checkpoints = CheckpointManager(run)
+    tokenizer = checkpoints.tokenizer
+    model = checkpoints.load_model(checkpoint)
     model.eval()
     x = torch.full((count, 1), SpecialToken.BOS, dtype=torch.long)
-    for remaining in range(config.context_length, 0, -1):
+    for remaining in range(checkpoints.model_config.context_length, 0, -1):
         logits = model.next_token_logits(x) / temperature
         logits[:, [SpecialToken.PAD, SpecialToken.BOS, SpecialToken.UNK]] = -torch.inf
         if isinstance(tokenizer, UnicodeBPE):

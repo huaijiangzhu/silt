@@ -8,7 +8,12 @@ from pydantic import ValidationError
 
 from silt.config import UnicodeBPEConfig
 from silt.generate import mask_invalid_utf8
-from silt.tokenizers import SpecialToken, UnicodeBPE, fit_tokenizer, restore_tokenizer
+from silt.tokenizers import (
+    SpecialToken,
+    UnicodeBPE,
+    fit_tokenizer,
+    tokenizer_from_state,
+)
 from silt.tokenizers.unicode_bpe import ALPHABET_START, BYTE_START
 
 
@@ -61,8 +66,8 @@ class UnicodeBPETest(unittest.TestCase):
         docs = ["学习Bücher ？！\n"] * 3 + ["abc", "def"]
         tok = UnicodeBPE.fit(docs, vocab_size=320, character_coverage=1)
         self.assertLess(tok.vocab_size, 320)
-        state = json.loads(json.dumps({"tokenizer": tok.state_dict()}))
-        restored = restore_tokenizer(state)
+        state = json.loads(json.dumps(tok.state_dict()))
+        restored = tokenizer_from_state(state)
         for t in docs + ["学习Bücher🍞"]:
             self.assertEqual(restored.encode(t), tok.encode(t))
             self.assertEqual(restored.decode(tok.encode(t)), t)

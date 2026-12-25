@@ -5,7 +5,7 @@ from silt.tokenizers import (
     CharacterTokenizer,
     SpecialToken,
     fit_tokenizer,
-    restore_tokenizer,
+    tokenizer_from_state,
 )
 
 
@@ -17,7 +17,7 @@ class CharacterTokenizerTest(unittest.TestCase):
         tokenizer = fit_tokenizer(
             CharacterConfig(), train_documents=["甲"], all_documents=["甲", "乙"]
         )
-        restored = restore_tokenizer({"tokenizer": tokenizer.state_dict()})
+        restored = tokenizer_from_state(tokenizer.state_dict())
         self.assertEqual(restored.decode(restored.encode("乙")), "乙")
         self.assertEqual(restored.vocab_size, 6)
 

@@ -1,13 +1,13 @@
 """Build and restore the tokenizers shared by training and generation."""
 
+import json
 from collections.abc import Sequence
+from pathlib import Path
 
 from silt.config import CharacterConfig, UnicodeBPEConfig
 from silt.tokenizers.character import CharacterTokenizer
-from silt.tokenizers.common import SpecialToken
+from silt.tokenizers.common import SpecialToken, Tokenizer
 from silt.tokenizers.unicode_bpe import UnicodeBPE
-
-type Tokenizer = CharacterTokenizer | UnicodeBPE
 
 __all__ = [
     "CharacterTokenizer",
@@ -15,7 +15,8 @@ __all__ = [
     "Tokenizer",
     "UnicodeBPE",
     "fit_tokenizer",
-    "restore_tokenizer",
+    "load_tokenizer",
+    "tokenizer_from_state",
 ]
 
 
@@ -35,11 +36,13 @@ def fit_tokenizer(
     return CharacterTokenizer.from_documents(all_documents)
 
 
-def restore_tokenizer(meta: dict) -> Tokenizer:
-    """Load the fitted tokenizer or an older character checkpoint."""
-    if "tokenizer" not in meta:
-        return CharacterTokenizer(meta["chars"])
-    state = meta["tokenizer"]
+def load_tokenizer(path: Path) -> Tokenizer:
+    """Read a fitted tokenizer independently of the training run."""
+    return tokenizer_from_state(json.loads(path.read_text(encoding="utf-8")))
+
+
+def tokenizer_from_state(state: dict) -> Tokenizer:
+    """Construct a tokenizer from its own serialized state."""
     if state["type"] == "character":
         return CharacterTokenizer(state["chars"])
     if state["type"] == "unicode_bpe":

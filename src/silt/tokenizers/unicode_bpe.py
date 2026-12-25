@@ -8,7 +8,7 @@ from typing import Self
 
 import regex
 
-from silt.tokenizers.common import GRAPHEME, SpecialToken
+from silt.tokenizers.common import GRAPHEME, SpecialToken, Tokenizer
 
 BYTE_START = len(SpecialToken)
 ALPHABET_START = BYTE_START + 256
@@ -92,7 +92,7 @@ def _learn_merges(words: Counter[Word], start: int, limit: int) -> list[Pair]:
     return merges
 
 
-class UnicodeBPE:
+class UnicodeBPE(Tokenizer):
     """Keep frequent graphemes and emit UTF-8 bytes for everything outside the alphabet."""
 
     def __init__(self, alphabet: Sequence[str], merges: Sequence[Pair]) -> None:
