@@ -1,6 +1,6 @@
 """Transformer decoder with tied token and output embeddings."""
 
-from functools import partial
+from typing import Literal
 
 import torch
 from torch import nn
@@ -8,12 +8,7 @@ from torch.nn import functional as F
 
 from silt.config import LanguageModelConfig
 from silt.data import PackedBatch
-from silt.models.attention import (
-    AttentionFn,
-    FullAttention,
-    causal_attention,
-    packed_attention,
-)
+from silt.models.attention import FullAttention
 
 
 class TransformerBlock(nn.Module):
@@ -33,9 +28,11 @@ class TransformerBlock(nn.Module):
             nn.Dropout(config.dropout),
         )
 
-    def forward(self, x: torch.Tensor, attend: AttentionFn) -> torch.Tensor:
+    def forward(
+        self, x: torch.Tensor, layout: PackedBatch | Literal["dense"]
+    ) -> torch.Tensor:
         """Apply both residual updates."""
-        x = x + self.attn(self.ln1(x), attend)
+        x = x + self.attn(self.ln1(x), layout)
         return x + self.mlp(self.ln2(x))
 
 
@@ -60,32 +57,24 @@ class LanguageModel(nn.Module):
             for p in (b.attn.proj.weight, b.mlp[2].weight):
                 nn.init.normal_(p, std=0.02 / (2 * config.n_layer) ** 0.5)
 
-    def forward(self, batch: PackedBatch) -> torch.Tensor:
-        """Predict every packed target for training and validation."""
-        attend = partial(packed_attention, batch)
-        hidden = self._hidden_states(batch.input_ids, batch.position_ids, attend)
-        return F.linear(hidden, self.token.weight)
-
-    def next_token_logits(self, prefixes: torch.Tensor) -> torch.Tensor:
-        """Generate from equal-length prefixes, projecting only the final position."""
-        hidden = self._dense_hidden_states(prefixes)
-        return F.linear(hidden[:, -1], self.token.weight)
-
-    def forward_dense(self, input_ids: torch.Tensor) -> torch.Tensor:
-        """Return all positions for the padded SDPA benchmark and parity tests."""
-        hidden = self._dense_hidden_states(input_ids)
-        return F.linear(hidden, self.token.weight)
-
-    def _dense_hidden_states(self, input_ids: torch.Tensor) -> torch.Tensor:
-        """Use shared positions and batched causal SDPA for rectangular inputs."""
-        positions = torch.arange(input_ids.size(1), device=input_ids.device)
-        return self._hidden_states(input_ids, positions, causal_attention)
-
-    def _hidden_states(
-        self, input_ids: torch.Tensor, positions: torch.Tensor, attend: AttentionFn
+    def forward(
+        self, inputs: PackedBatch | torch.Tensor, *, for_generation: bool = False
     ) -> torch.Tensor:
-        """Run the shared decoder with the chosen attention function."""
-        hidden = self.drop(self.token(input_ids) + self.pos(positions))
+        """Score packed samples or dense rows. Generation needs only the final logits."""
+        if isinstance(inputs, PackedBatch):
+            if for_generation:
+                raise ValueError("Generation expects equal-length prefixes")
+            tokens, positions = inputs.input_ids, inputs.position_ids
+            layout = inputs
+        else:
+            tokens = inputs
+            positions = torch.arange(tokens.size(1), device=tokens.device)
+            layout = "dense"
+
+        hidden = self.drop(self.token(tokens) + self.pos(positions))
         for block in self.blocks:
-            hidden = block(hidden, attend)
-        return self.norm(hidden)
+            hidden = block(hidden, layout)
+        if for_generation:
+            hidden = hidden[:, -1]
+        hidden = self.norm(hidden)
+        return F.linear(hidden, self.token.weight)

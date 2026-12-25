@@ -43,5 +43,5 @@ class GenerationTest(unittest.TestCase):
             for length in range(1, 5):
                 inputs = prefixes[:size, :length]
                 torch.testing.assert_close(
-                    model.next_token_logits(inputs), model.forward_dense(inputs)[:, -1]
+                    model(inputs, for_generation=True), model(inputs)[:, -1]
                 )
