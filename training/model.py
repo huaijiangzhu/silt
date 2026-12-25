@@ -79,8 +79,8 @@ class TransformerBlock(nn.Module):
         return x + self.mlp(self.ln2(x))
 
 
-class LanguageModel(nn.Module):
-    """Predict the next character with shared input and output weights."""
+class Transformer(nn.Module):
+    """Map token IDs to contextual hidden states using causal attention."""
 
     def __init__(self, config: LanguageModelConfig) -> None:
         """Initialize embeddings and scale residual projections by depth."""
@@ -103,19 +103,7 @@ class LanguageModel(nn.Module):
     def forward(
         self, input_ids: torch.Tensor, *, packing: SequencePacking | None = None
     ) -> torch.Tensor:
-        """Score every token in a [B, S] batch or a packed [T] stream."""
-        hidden = self._decode(input_ids, packing)
-        return F.linear(hidden, self.token.weight)
-
-    def next_token_logits(self, prefixes: torch.Tensor) -> torch.Tensor:
-        """Project only the final position of each equal-length prefix."""
-        hidden = self._decode(prefixes)
-        return F.linear(hidden[:, -1], self.token.weight)
-
-    def _decode(
-        self, input_ids: torch.Tensor, packing: SequencePacking | None = None
-    ) -> torch.Tensor:
-        """Resolve token positions once and share the decoder across both paths."""
+        """Return one contextual hidden state per token, preserving the token order."""
         if packing is None:
             if input_ids.ndim != 2 or input_ids.size(1) == 0:
                 raise ValueError(
@@ -131,3 +119,24 @@ class LanguageModel(nn.Module):
         for block in self.blocks:
             hidden = block(hidden, packing)
         return self.norm(hidden)
+
+
+class LanguageModel(nn.Module):
+    """Predict the next character with shared input and output weights."""
+
+    def __init__(self, config: LanguageModelConfig) -> None:
+        """Use the transformer's token embeddings as the language modeling head."""
+        super().__init__()
+        self.transformer = Transformer(config)
+
+    def forward(
+        self, input_ids: torch.Tensor, *, packing: SequencePacking | None = None
+    ) -> torch.Tensor:
+        """Score every token in a [B, S] batch or a packed [T] stream."""
+        hidden = self.transformer(input_ids, packing=packing)
+        return F.linear(hidden, self.transformer.token.weight)
+
+    def next_token_logits(self, input_ids: torch.Tensor) -> torch.Tensor:
+        """Project only the final position of each equal-length prefix."""
+        hidden = self.transformer(input_ids)
+        return F.linear(hidden[:, -1], self.transformer.token.weight)

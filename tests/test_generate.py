@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import torch
+from safetensors.torch import save_file
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "training"))
 
@@ -34,6 +35,24 @@ class GenerationTest(unittest.TestCase):
                 sample(run, 2, checkpoint="last")
             save_checkpoint(run / "last.safetensors", model, 2)
             self.assertEqual(len(sample(run, 2, checkpoint="last")), 2)
+
+    def test_legacy_weights(self) -> None:
+        """Generate the same samples from flat and namespaced checkpoints."""
+        config = LanguageModelConfig(
+            n_layer=1, n_head=1, n_embd=8, context_length=4, dropout=0, vocab_size=6
+        )
+        model = LanguageModel(config)
+        with TemporaryDirectory() as tmp, torch.random.fork_rng(devices=[]):
+            run = Path(tmp)
+            (run / "config.json").write_text(
+                json.dumps({"config": config.model_dump(), "chars": ["a", "b"]})
+            )
+            save_file(model.transformer.state_dict(), run / "best.safetensors")
+            save_checkpoint(run / "last.safetensors", model, 2)
+            torch.manual_seed(42)
+            legacy = sample(run, 8)
+            torch.manual_seed(42)
+            self.assertEqual(legacy, sample(run, 8, checkpoint="last"))
 
     def test_generation_logits(self) -> None:
         """Match batched next-token scores for single and batched growing prefixes."""

@@ -11,13 +11,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "training"))
 from benchmark import check_parity
 from config import LanguageModelConfig
 from dataloader import collate_packed_batch
-from model import LanguageModel
+from model import LanguageModel, Transformer
 from tokenizer import SpecialToken
 from train import loss
 
 
 class LanguageModelTest(unittest.TestCase):
     """Check causal predictions, gradients and checkpoint compatibility."""
+
+    def test_transformer_hidden_states(self) -> None:
+        """Check both input shapes and the shared projection without an extra head."""
+        config = LanguageModelConfig(
+            n_layer=1, n_head=2, n_embd=16, context_length=8, dropout=0, vocab_size=10
+        )
+        model = LanguageModel(config)
+        backbone = model.transformer
+        self.assertIsInstance(backbone, Transformer)
+        rows = torch.tensor([[1, 4, 5], [1, 6, 7]])
+        hidden = backbone(rows)
+        self.assertEqual(hidden.shape, (2, 3, 16))
+        torch.testing.assert_close(model(rows), hidden @ backbone.token.weight.T)
+        batch = collate_packed_batch(
+            [torch.tensor([1, 4, 5, 2]), torch.tensor([1, 6, 2])]
+        )
+        packed = backbone(batch.input_ids, packing=batch.packing)
+        self.assertEqual(packed.shape, (5, 16))
+        torch.testing.assert_close(packed, torch.cat([hidden[0], hidden[1, :2]]))
 
     def test_causality_padding_and_checkpoint(self) -> None:
         """Load legacy block_size metadata and verify causal logits and loss."""

@@ -22,7 +22,12 @@ def sample(
     config = LanguageModelConfig.model_validate(meta["config"])
     tokenizer = CharacterTokenizer(meta["chars"])
     model = LanguageModel(config)
-    model.load_state_dict(load_file(run / f"{checkpoint}.safetensors"))
+    weights = load_file(run / f"{checkpoint}.safetensors")
+    # Older runs stored the transformer parameters at the root.
+    if "token.weight" in weights:
+        model.transformer.load_state_dict(weights)
+    else:
+        model.load_state_dict(weights)
     model.eval()
     x = torch.full((count, 1), SpecialToken.BOS, dtype=torch.long)
     for _ in range(config.context_length):
