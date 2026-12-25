@@ -50,6 +50,7 @@ def evaluate(
 
 def learning_rate(config: TrainingConfig, tokens: int) -> float:
     """Warm up linearly and decay by cumulative target count."""
+    tokens = min(tokens, config.max_training_tokens)
     warmup = min(config.warmup_tokens, config.max_training_tokens)
     if tokens <= warmup and warmup:
         return config.learning_rate * tokens / warmup
@@ -158,7 +159,7 @@ def train(args: argparse.Namespace) -> None:
     total = torch.zeros((), device=device)
     count = 0
     for step, batch in enumerate(batches, 1):
-        batch = batch.prefix(config.max_training_tokens - tokens_seen).to(device)
+        batch = batch.to(device)
         n = batch.target_ids.numel()
         tokens_seen += n
         lr = learning_rate(config, tokens_seen)
@@ -174,7 +175,7 @@ def train(args: argparse.Namespace) -> None:
 
         total += objective.detach() * n
         count += n
-        finished = tokens_seen == config.max_training_tokens
+        finished = tokens_seen >= config.max_training_tokens
         if tokens_seen >= next_eval or finished:
             train_loss = total.item() / count
             elapsed = time.monotonic() - interval_start

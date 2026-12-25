@@ -29,10 +29,6 @@ class DataLoaderTest(unittest.TestCase):
         self.assertEqual(batch.packing.cu_seqlens.dtype, torch.int32)
         self.assertEqual(batch.packing.cu_seqlens.tolist(), [0, 3, 5])
         self.assertEqual(batch.packing.max_seqlen, 3)
-        self.assertEqual(batch.prefix(4).packing.cu_seqlens.tolist(), [0, 3, 4])
-        self.assertEqual(batch.prefix(3).packing.cu_seqlens.tolist(), [0, 3])
-        self.assertEqual(batch.prefix(2).packing.max_seqlen, 2)
-        self.assertEqual(batch.prefix(2).target_ids.tolist(), [4, 5])
 
     def test_token_sampler(self) -> None:
         """Cover exact boundaries, partial tails and oversize samples."""

@@ -20,7 +20,7 @@ class TrainingTest(unittest.TestCase):
     """Exercise the training loop on a synthetic snapshot."""
 
     def test_token_budget(self) -> None:
-        """Train and reload on two synthetic sources with a partial final batch."""
+        """Finish the batch that crosses the budget and reload the checkpoint."""
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "data.lance"
             run = Path(tmp) / "run"
@@ -28,7 +28,7 @@ class TrainingTest(unittest.TestCase):
                 pa.table(
                     {
                         "source": ["a", "b"] * 30,
-                        "text": [t for i in range(30) for t in (str(i), str(i))],
+                        "text": [t for i in range(30) for t in (f"{i:02}", f"{i:02}")],
                     }
                 ),
                 str(path),
@@ -57,7 +57,10 @@ class TrainingTest(unittest.TestCase):
                 for line in (run / "metrics.jsonl").read_text().splitlines()
             ]
             last = metrics[-1]
-            self.assertEqual(last["tokens_seen"], 657)
+            # Each epoch has 58 three-target samples in batches of 126 and 48.
+            # After 648 targets the last 48-target batch crosses the 657 budget.
+            self.assertEqual(last["tokens_seen"], 696)
+            self.assertEqual(last["step"], 8)
             self.assertEqual(set(last["val_loss_by_source"]), {"a", "b"})
             self.assertAlmostEqual(
                 last["val_loss"], sum(last["val_loss_by_source"].values()) / 2
