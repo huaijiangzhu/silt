@@ -62,32 +62,20 @@ def learning_rate(config: TrainingConfig, tokens: int) -> float:
     return config.min_learning_rate + span * (1 + math.cos(math.pi * progress)) / 2
 
 
-def load_config(args: argparse.Namespace) -> TrainingConfig:
-    """Apply explicit CLI overrides, then validate the complete preset."""
-    values = json.loads(args.config.read_text())
-    for key in ("max_training_tokens", "tokens_per_batch", "precision", "seed"):
-        if (value := getattr(args, key)) is not None:
-            values[key] = value
-    for key in ("context_length", "tie_word_embeddings"):
-        if (value := getattr(args, key)) is not None:
-            values["model"][key] = value
-    return TrainingConfig.model_validate(values)
-
-
 def train(args: argparse.Namespace) -> None:
     """Train on one snapshot and verify the best checkpoint after reloading."""
-    config = load_config(args)
+    config = TrainingConfig.model_validate_json(args.config.read_text())
     torch.manual_seed(config.seed)
     torch.set_num_threads(config.num_threads)
     device = args.device
     if device == "cuda":
         if config.precision != "bf16" or not torch.cuda.is_bf16_supported():
             raise ValueError(
-                "CUDA varlen training requires BF16 support and --precision bf16"
+                "CUDA varlen training requires BF16 support and a bf16 preset"
             )
         torch.cuda.reset_peak_memory_stats()
     elif config.precision != "fp32":
-        raise ValueError("Use --precision fp32 for the CPU/MPS reference path")
+        raise ValueError("Use an fp32 preset for the CPU/MPS reference path")
     rows, version = load_source_documents(
         args.data, source=args.source, version=args.version
     )
@@ -287,12 +275,6 @@ def main() -> None:
     )
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--config", type=Path, default=Path("configs/default.json"))
-    parser.add_argument("--max-training-tokens", type=int)
-    parser.add_argument("--precision", choices=["fp32", "bf16"])
-    parser.add_argument("--tokens-per-batch", type=int)
-    parser.add_argument("--context-length", "--block-size", type=int)
-    parser.add_argument("--tie-word-embeddings", action=argparse.BooleanOptionalAction)
-    parser.add_argument("--seed", type=int)
     parser.add_argument("--device", default="cpu", choices=["cpu", "mps", "cuda"])
     train(parser.parse_args())
 

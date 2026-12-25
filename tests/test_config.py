@@ -12,9 +12,12 @@ class ConfigTest(unittest.TestCase):
 
     def test_presets(self) -> None:
         """Check presets and reject invalid model and split settings."""
-        for name in ("default", "tiny", "width128", "mixed128"):
+        for name in ("default", "tiny", "tiny-bf16", "width128", "mixed128"):
             path = Path(__file__).resolve().parents[1] / "configs" / f"{name}.json"
             config = TrainingConfig.model_validate_json(path.read_text())
+            self.assertEqual(
+                config.model_dump(mode="json"), json.loads(path.read_text())
+            )
             values = config.model_dump()
             with self.assertRaises(ValidationError):
                 TrainingConfig.model_validate({**values, "validation_fraction": 1})

@@ -16,6 +16,7 @@
 /configs/*
 !/configs/default.json
 !/configs/tiny.json
+!/configs/tiny-bf16.json
 !/configs/width128.json
 !/configs/mixed128.json
 !/benchmarks/

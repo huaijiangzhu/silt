@@ -30,23 +30,24 @@ class TrainingTest(unittest.TestCase):
                 ),
                 str(path),
             )
+            tiny = Path(__file__).resolve().parents[1] / "configs/tiny.json"
+            preset = json.loads(tiny.read_text())
+            preset["max_training_tokens"] = 657
+            preset["model"]["tie_word_embeddings"] = False
+            config_path = Path(tmp) / "untied.json"
+            config_path.write_text(json.dumps(preset))
             args = argparse.Namespace(
-                config=Path(__file__).resolve().parents[1] / "configs/tiny.json",
+                config=config_path,
                 data=str(path),
                 version=None,
                 source=["a", "b"],
                 out=run,
                 device="cpu",
-                tokens_per_batch=128,
-                max_training_tokens=657,
-                precision=None,
-                seed=None,
-                context_length=None,
-                tie_word_embeddings=False,
             )
             with redirect_stdout(io.StringIO()):
                 train(args)
             settings = json.loads((run / "config.json").read_text())
+            self.assertEqual(settings["training"], preset)
             self.assertIs(settings["config"]["tie_word_embeddings"], False)
             metrics = [
                 json.loads(line)
