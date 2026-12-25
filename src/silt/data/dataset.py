@@ -3,8 +3,9 @@
 from collections.abc import Iterable
 
 import torch
-from tokenizer import CharacterTokenizer
 from torch.utils.data import Dataset, Subset
+
+from silt.tokenizer import CharacterTokenizer
 
 
 class DocumentDataset(Dataset[torch.Tensor]):

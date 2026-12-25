@@ -1,5 +1,4 @@
 import json
-import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,12 +6,10 @@ from tempfile import TemporaryDirectory
 import torch
 from safetensors.torch import save_file
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "training"))
-
-from config import LanguageModelConfig
-from generate import sample
-from model import LanguageModel
-from train import save_checkpoint
+from silt.config import LanguageModelConfig
+from silt.generate import sample
+from silt.models import LanguageModel
+from silt.train import save_checkpoint
 
 
 class GenerationTest(unittest.TestCase):

@@ -5,10 +5,11 @@ import json
 from pathlib import Path
 
 import torch
-from config import LanguageModelConfig
-from model import LanguageModel
 from safetensors.torch import load_file
-from tokenizer import CharacterTokenizer, SpecialToken
+
+from silt.config import LanguageModelConfig
+from silt.models import LanguageModel
+from silt.tokenizer import CharacterTokenizer, SpecialToken
 
 
 @torch.inference_mode()
@@ -37,7 +38,8 @@ def sample(
     return [tokenizer.decode(row) for row in x.tolist()]
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Parse command-line arguments and run the generate command."""
     parser = argparse.ArgumentParser()
     parser.add_argument("run", type=Path)
     parser.add_argument("--count", type=int, default=5)
@@ -51,3 +53,7 @@ if __name__ == "__main__":
         parser.error("count and temperature must be positive")
     for t in sample(args.run, args.count, args.temperature, checkpoint=args.checkpoint):
         print(t)
+
+
+if __name__ == "__main__":
+    main()

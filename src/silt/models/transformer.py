@@ -1,60 +1,14 @@
-"""Small character-level language model. Packed training and batched generation."""
+"""Transformer decoder with optional input and output weight sharing."""
 
 from collections.abc import Callable
 from typing import Self
 
 import torch
-from config import LanguageModelConfig
-from dataloader import SequencePacking
 from torch import nn
-from torch.nn import functional as F
 
-
-class FullAttention(nn.Module):
-    """Apply causal multi-head attention to the full prefix."""
-
-    def __init__(self, config: LanguageModelConfig) -> None:
-        """Project queries, keys and values together, then mix the heads."""
-        super().__init__()
-        d = config.n_embd
-        self.num_heads = config.n_head
-        self.qkv = nn.Linear(d, 3 * d, bias=False)
-        self.proj = nn.Linear(d, d, bias=False)
-        self.drop = nn.Dropout(config.dropout)
-
-    def forward(
-        self, x: torch.Tensor, packing: SequencePacking | None = None
-    ) -> torch.Tensor:
-        """Apply causal attention within each row or packed segment."""
-        q, k, v = self.qkv(x).view(*x.shape[:-1], 3, self.num_heads, -1).unbind(-3)
-        if packing is None:
-            y = _causal_sdpa(q, k, v)
-        elif q.is_cuda:
-            from torch.nn.attention.varlen import varlen_attn
-
-            y = varlen_attn(
-                q,
-                k,
-                v,
-                cu_seq_q=packing.cu_seqlens,
-                cu_seq_k=packing.cu_seqlens,
-                max_q=packing.max_seqlen,
-                max_k=packing.max_seqlen,
-                window_size=(-1, 0),
-            )
-        else:
-            lengths = packing.cu_seqlens.diff().tolist()
-            segments = zip(q.split(lengths), k.split(lengths), v.split(lengths))
-            y = torch.cat([_causal_sdpa(*segment) for segment in segments])
-        return self.drop(self.proj(y.flatten(-2)))
-
-
-def _causal_sdpa(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-    """Apply SDPA to one sequence or equal-length rows in token-major layout."""
-    output = F.scaled_dot_product_attention(
-        q.transpose(-3, -2), k.transpose(-3, -2), v.transpose(-3, -2), is_causal=True
-    )
-    return output.transpose(-3, -2)
+from silt.config import LanguageModelConfig
+from silt.data import SequencePacking
+from silt.models.attention import FullAttention
 
 
 class TransformerBlock(nn.Module):

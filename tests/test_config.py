@@ -1,13 +1,10 @@
 import json
-import sys
 import unittest
 from pathlib import Path
 
 from pydantic import ValidationError
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "training"))
-
-from config import TrainingConfig
+from silt.config import TrainingConfig
 
 
 class ConfigTest(unittest.TestCase):
@@ -16,12 +13,7 @@ class ConfigTest(unittest.TestCase):
     def test_presets(self) -> None:
         """Check presets and reject invalid model and split settings."""
         for name in ("default", "tiny", "tiny-bf16", "width128", "mixed128"):
-            path = (
-                Path(__file__).resolve().parents[1]
-                / "training"
-                / "configs"
-                / f"{name}.json"
-            )
+            path = Path(__file__).resolve().parents[1] / "configs" / f"{name}.json"
             config = TrainingConfig.model_validate_json(path.read_text())
             self.assertEqual(
                 config.model_dump(mode="json"), json.loads(path.read_text())
@@ -35,7 +27,7 @@ class ConfigTest(unittest.TestCase):
 
     def test_mixture_settings(self) -> None:
         """Reject weights outside the range for independent document draws."""
-        path = Path(__file__).resolve().parents[1] / "training/configs/default.json"
+        path = Path(__file__).resolve().parents[1] / "configs/default.json"
         values = json.loads(path.read_text())
         config = TrainingConfig.model_validate(values)
         self.assertEqual(config.frequency_exponent, 0)

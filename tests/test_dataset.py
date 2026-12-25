@@ -1,5 +1,4 @@
 import itertools
-import sys
 import unittest
 from collections import Counter
 from pathlib import Path
@@ -9,12 +8,9 @@ import lance
 import pyarrow as pa
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "training"))
-
-from corpus import load_documents, split_documents
-from dataloader import create_dataloader
-from dataset import DocumentDataset
-from tokenizer import CharacterTokenizer, SpecialToken
+from silt.data import DocumentDataset, create_dataloader
+from silt.data.documents import load_documents, split_documents
+from silt.tokenizer import CharacterTokenizer, SpecialToken
 
 
 class DocumentDatasetTest(unittest.TestCase):

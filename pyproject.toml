@@ -3,6 +3,7 @@ name = "silt"
 version = "0.1.0"
 requires-python = ">=3.12,<3.13"
 dependencies = [
+    "numpy==2.5.5",
     "pyarrow==27.0.0",
     "pydantic==2.14.4",
     "pylance==15.0.0",
@@ -19,6 +20,13 @@ archive = [
     "pyrage==1.4.0",
 ]
 
+[project.scripts]
+silt-train = "silt.train:main"
+silt-generate = "silt.generate:main"
+
+[build-system]
+requires = ["uv_build>=0.11.29,<0.12"]
+build-backend = "uv_build"
+
 [tool.uv]
-package = false
 default-groups = ["archive"]

@@ -1,16 +1,16 @@
-import sys
 import unittest
-from pathlib import Path
 
 import torch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "training"))
-
-from corpus import split_documents
-from dataloader import TokenBatchSampler, collate_packed_batch, create_dataloader
-from dataset import DocumentDataset
-from tokenizer import CharacterTokenizer, SpecialToken
-from train import repeat_epochs
+from silt.data import (
+    DocumentDataset,
+    TokenBatchSampler,
+    collate_packed_batch,
+    create_dataloader,
+)
+from silt.data.documents import split_documents
+from silt.tokenizer import CharacterTokenizer, SpecialToken
+from silt.train import repeat_epochs
 
 
 class DataLoaderTest(unittest.TestCase):
