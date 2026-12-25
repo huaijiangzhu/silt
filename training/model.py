@@ -1,10 +1,8 @@
-"""Small character-level language model. Packed training and dense generation."""
-
-from typing import Literal
+"""Small character-level language model. Packed training and batched generation."""
 
 import torch
 from config import LanguageModelConfig
-from dataloader import PackedBatch
+from dataloader import SequencePacking
 from torch import nn
 from torch.nn import functional as F
 
@@ -22,11 +20,11 @@ class FullAttention(nn.Module):
         self.drop = nn.Dropout(config.dropout)
 
     def forward(
-        self, x: torch.Tensor, layout: PackedBatch | Literal["dense"]
+        self, x: torch.Tensor, packing: SequencePacking | None = None
     ) -> torch.Tensor:
         """Apply causal attention within each row or packed segment."""
         q, k, v = self.qkv(x).view(*x.shape[:-1], 3, self.num_heads, -1).unbind(-3)
-        if layout == "dense":
+        if packing is None:
             y = _causal_sdpa(q, k, v)
         elif q.is_cuda:
             from torch.nn.attention.varlen import varlen_attn
@@ -35,21 +33,21 @@ class FullAttention(nn.Module):
                 q,
                 k,
                 v,
-                cu_seq_q=layout.cu_seqlens,
-                cu_seq_k=layout.cu_seqlens,
-                max_q=layout.max_seqlen,
-                max_k=layout.max_seqlen,
+                cu_seq_q=packing.cu_seqlens,
+                cu_seq_k=packing.cu_seqlens,
+                max_q=packing.max_seqlen,
+                max_k=packing.max_seqlen,
                 window_size=(-1, 0),
             )
         else:
-            lengths = layout.cu_seqlens.diff().tolist()
+            lengths = packing.cu_seqlens.diff().tolist()
             segments = zip(q.split(lengths), k.split(lengths), v.split(lengths))
             y = torch.cat([_causal_sdpa(*segment) for segment in segments])
         return self.drop(self.proj(y.flatten(-2)))
 
 
 def _causal_sdpa(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
-    """Apply SDPA to one sequence or a dense batch in token-major layout."""
+    """Apply SDPA to one sequence or equal-length rows in token-major layout."""
     output = F.scaled_dot_product_attention(
         q.transpose(-3, -2), k.transpose(-3, -2), v.transpose(-3, -2), is_causal=True
     )
@@ -74,10 +72,10 @@ class TransformerBlock(nn.Module):
         )
 
     def forward(
-        self, x: torch.Tensor, layout: PackedBatch | Literal["dense"]
+        self, x: torch.Tensor, packing: SequencePacking | None = None
     ) -> torch.Tensor:
         """Apply both residual updates."""
-        x = x + self.attn(self.ln1(x), layout)
+        x = x + self.attn(self.ln1(x), packing)
         return x + self.mlp(self.ln2(x))
 
 
@@ -103,23 +101,33 @@ class LanguageModel(nn.Module):
                 nn.init.normal_(p, std=0.02 / (2 * config.n_layer) ** 0.5)
 
     def forward(
-        self, inputs: PackedBatch | torch.Tensor, *, for_generation: bool = False
+        self, input_ids: torch.Tensor, *, packing: SequencePacking | None = None
     ) -> torch.Tensor:
-        """Score packed samples or dense rows. Generation needs only the final logits."""
-        if isinstance(inputs, PackedBatch):
-            if for_generation:
-                raise ValueError("Generation expects equal-length prefixes")
-            tokens, positions = inputs.input_ids, inputs.position_ids
-            layout = inputs
-        else:
-            tokens = inputs
-            positions = torch.arange(tokens.size(1), device=tokens.device)
-            layout = "dense"
-
-        hidden = self.drop(self.token(tokens) + self.pos(positions))
-        for block in self.blocks:
-            hidden = block(hidden, layout)
-        if for_generation:
-            hidden = hidden[:, -1]
-        hidden = self.norm(hidden)
+        """Score every token in a [B, S] batch or a packed [T] stream."""
+        hidden = self._decode(input_ids, packing)
         return F.linear(hidden, self.token.weight)
+
+    def next_token_logits(self, prefixes: torch.Tensor) -> torch.Tensor:
+        """Project only the final position of each equal-length prefix."""
+        hidden = self._decode(prefixes)
+        return F.linear(hidden[:, -1], self.token.weight)
+
+    def _decode(
+        self, input_ids: torch.Tensor, packing: SequencePacking | None = None
+    ) -> torch.Tensor:
+        """Resolve token positions once and share the decoder across both paths."""
+        if packing is None:
+            if input_ids.ndim != 2 or input_ids.size(1) == 0:
+                raise ValueError(
+                    "Expected nonempty [batch, sequence] rows without packing"
+                )
+            positions = torch.arange(input_ids.size(1), device=input_ids.device)
+        else:
+            if input_ids.ndim != 1 or input_ids.shape != packing.position_ids.shape:
+                raise ValueError("Packed input must have one position per token in [T]")
+            positions = packing.position_ids
+
+        hidden = self.drop(self.token(input_ids) + self.pos(positions))
+        for block in self.blocks:
+            hidden = block(hidden, packing)
+        return self.norm(hidden)

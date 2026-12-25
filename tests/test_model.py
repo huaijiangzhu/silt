@@ -37,7 +37,9 @@ class LanguageModelTest(unittest.TestCase):
         torch.testing.assert_close(model(x)[0, :2], model(x)[1, :2])
 
         batch = collate_packed_batch([torch.cat((a, b[-1:])) for a, b in zip(x, y)])
-        torch.testing.assert_close(model(batch), model(x).flatten(0, 1))
+        torch.testing.assert_close(
+            model(batch.input_ids, packing=batch.packing), model(x).flatten(0, 1)
+        )
         loss(model, batch).backward()
         self.assertTrue(all(torch.isfinite(p.grad).all() for p in model.parameters()))
         with TemporaryDirectory() as tmp:
@@ -46,6 +48,22 @@ class LanguageModelTest(unittest.TestCase):
             clone = LanguageModel(config)
             clone.load_state_dict(load_file(path))
             torch.testing.assert_close(model(x), clone(x))
+
+    def test_sequence_boundaries(self) -> None:
+        """Reject missing or mismatched packing before tokens can attend across samples."""
+        config = LanguageModelConfig(
+            n_layer=1, n_head=1, n_embd=8, context_length=8, dropout=0, vocab_size=10
+        )
+        model = LanguageModel(config)
+        batch = collate_packed_batch([torch.tensor([1, 4, 2]), torch.tensor([1, 5, 2])])
+        with self.assertRaises(ValueError):
+            model(batch.input_ids)
+        with self.assertRaises(ValueError):
+            model(batch.input_ids[:-1], packing=batch.packing)
+        with self.assertRaises(ValueError):
+            model(batch.input_ids.view(2, 2), packing=batch.packing)
+        with self.assertRaises(ValueError):
+            model.next_token_logits(batch.input_ids)
 
     def test_packed_gradients(self) -> None:
         """Compare unequal segments and a single-token tail with padded SDPA."""
@@ -56,10 +74,10 @@ class LanguageModelTest(unittest.TestCase):
         model = LanguageModel(config)
         check_parity(model, samples)
         batch = collate_packed_batch(samples)
-        with self.assertRaises(ValueError):
-            model(batch, for_generation=True)
-        before = model(batch)
+        before = model(batch.input_ids, packing=batch.packing)
         batch.input_ids[0] = 9
-        torch.testing.assert_close(before[2:], model(batch)[2:])
+        torch.testing.assert_close(
+            before[2:], model(batch.input_ids, packing=batch.packing)[2:]
+        )
         if torch.cuda.is_available() and torch.cuda.is_bf16_supported():
             check_parity(model.cuda(), samples)

@@ -49,6 +49,11 @@ shuffles whole samples and greedily fills a token budget. The collator shifts
 inputs and targets within each sample before concatenation. Positions restart
 at zero and cumulative offsets delimit causal attention. No padding is needed.
 
+The training loop calls `model(batch.input_ids, packing=batch.packing)` and
+keeps targets in the loss function. The padded benchmark passes a 2D token
+tensor to `model(input_ids)`. Generation calls `model.next_token_logits(prefixes)`
+to project just the final position of each row.
+
 ### Sampling a mixture
 
 Use `--config training/configs/mixed128.json` with a selection that includes
@@ -92,7 +97,7 @@ uv run --locked --no-group archive python training/train.py --device cuda --prec
 The benchmark checks logits, loss and parameter gradients with dropout off.
 It times forward and backward passes on the same preloaded samples, excluding
 the optimizer and data loading. Use `--device cpu` to exercise the reference
-implementation. Generation continues to use dense causal attention and accepts
+implementation. Generation uses batched causal SDPA on equal-length prefixes and accepts
 older checkpoints.
 
 ## Run artifacts
