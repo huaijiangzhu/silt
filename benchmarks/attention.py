@@ -9,18 +9,21 @@ from torch.nn import functional as F
 from torch.nn.utils.rnn import pad_sequence
 
 from silt.config import LanguageModelConfig
-from silt.data import PackedBatch, collate_packed_batch
+from silt.data import SequencePacking, collate_packed_batch
 from silt.models import LanguageModel
 from silt.tokenizer import SpecialToken
 
 
 def run_step(
-    model: LanguageModel, inputs: PackedBatch | torch.Tensor, targets: torch.Tensor
+    model: LanguageModel,
+    inputs: torch.Tensor,
+    targets: torch.Tensor,
+    packing: SequencePacking | None = None,
 ) -> torch.Tensor:
     """Time the same forward, cross-entropy and backward work on both paths."""
     model.zero_grad(set_to_none=True)
     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=targets.is_cuda):
-        logits = model(inputs)
+        logits = model(inputs, packing=packing)
         objective = F.cross_entropy(
             logits.flatten(0, -2), targets.flatten(), ignore_index=SpecialToken.PAD
         )
@@ -35,21 +38,21 @@ def check_parity(model: LanguageModel, samples: list[torch.Tensor]) -> dict[str,
     padded = pad_sequence(samples, batch_first=True).to(device)
     targets = padded[:, 1:]
     model.eval()
-    dense = run_step(model, padded[:, :-1], targets)[targets != SpecialToken.PAD]
+    reference = run_step(model, padded[:, :-1], targets)[targets != SpecialToken.PAD]
     gradients = [p.grad.clone() for p in model.parameters()]
-    packed = run_step(model, batch, batch.target_ids)
+    packed = run_step(model, batch.input_ids, batch.target_ids, batch.packing)
     atol, rtol = (0.02, 0.05) if targets.is_cuda else (1e-5, 1e-4)
-    torch.testing.assert_close(packed, dense, atol=atol, rtol=rtol)
+    torch.testing.assert_close(packed, reference, atol=atol, rtol=rtol)
     packed_loss = F.cross_entropy(packed.float(), batch.target_ids)
-    dense_loss = F.cross_entropy(dense.float(), batch.target_ids)
-    torch.testing.assert_close(packed_loss, dense_loss, atol=atol, rtol=rtol)
+    reference_loss = F.cross_entropy(reference.float(), batch.target_ids)
+    torch.testing.assert_close(packed_loss, reference_loss, atol=atol, rtol=rtol)
     max_error = 0.0
-    for param, reference in zip(model.parameters(), gradients, strict=True):
-        torch.testing.assert_close(param.grad, reference, atol=atol, rtol=rtol)
-        max_error = max(max_error, (param.grad - reference).abs().max().item())
+    for param, reference_grad in zip(model.parameters(), gradients, strict=True):
+        torch.testing.assert_close(param.grad, reference_grad, atol=atol, rtol=rtol)
+        max_error = max(max_error, (param.grad - reference_grad).abs().max().item())
     return {
-        "loss_error": (packed_loss - dense_loss).abs().item(),
-        "max_logit_error": (packed - dense).abs().max().item(),
+        "loss_error": (packed_loss - reference_loss).abs().item(),
+        "max_logit_error": (packed - reference).abs().max().item(),
         "max_gradient_error": max_error,
     }
 
@@ -67,18 +70,18 @@ def benchmark(device: str, iterations: int) -> None:
     print(json.dumps(check_parity(model, samples)))
     packed = collate_packed_batch(samples).to(device)
     padded = pad_sequence(samples, batch_first=True).to(device)
-    for name, inputs, targets in [
-        ("padded", padded[:, :-1], padded[:, 1:]),
-        ("packed", packed, packed.target_ids),
+    for name, inputs, targets, packing in [
+        ("padded", padded[:, :-1], padded[:, 1:], None),
+        ("packed", packed.input_ids, packed.target_ids, packed.packing),
     ]:
         for _ in range(3):
-            run_step(model, inputs, targets)
+            run_step(model, inputs, targets, packing)
         if device == "cuda":
             torch.cuda.synchronize()
             torch.cuda.reset_peak_memory_stats()
         start = time.perf_counter()
         for _ in range(iterations):
-            run_step(model, inputs, targets)
+            run_step(model, inputs, targets, packing)
         if device == "cuda":
             torch.cuda.synchronize()
         elapsed = time.perf_counter() - start

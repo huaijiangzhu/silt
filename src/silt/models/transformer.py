@@ -1,13 +1,11 @@
 """Transformer decoder with tied token and output embeddings."""
 
-from typing import Literal
-
 import torch
 from torch import nn
 from torch.nn import functional as F
 
 from silt.config import LanguageModelConfig
-from silt.data import PackedBatch
+from silt.data import SequencePacking
 from silt.models.attention import FullAttention
 
 
@@ -29,10 +27,10 @@ class TransformerBlock(nn.Module):
         )
 
     def forward(
-        self, x: torch.Tensor, layout: PackedBatch | Literal["dense"]
+        self, x: torch.Tensor, packing: SequencePacking | None = None
     ) -> torch.Tensor:
         """Apply both residual updates."""
-        x = x + self.attn(self.ln1(x), layout)
+        x = x + self.attn(self.ln1(x), packing)
         return x + self.mlp(self.ln2(x))
 
 
@@ -58,23 +56,33 @@ class LanguageModel(nn.Module):
                 nn.init.normal_(p, std=0.02 / (2 * config.n_layer) ** 0.5)
 
     def forward(
-        self, inputs: PackedBatch | torch.Tensor, *, for_generation: bool = False
+        self, input_ids: torch.Tensor, *, packing: SequencePacking | None = None
     ) -> torch.Tensor:
-        """Score packed samples or dense rows. Generation needs only the final logits."""
-        if isinstance(inputs, PackedBatch):
-            if for_generation:
-                raise ValueError("Generation expects equal-length prefixes")
-            tokens, positions = inputs.input_ids, inputs.position_ids
-            layout = inputs
-        else:
-            tokens = inputs
-            positions = torch.arange(tokens.size(1), device=tokens.device)
-            layout = "dense"
-
-        hidden = self.drop(self.token(tokens) + self.pos(positions))
-        for block in self.blocks:
-            hidden = block(hidden, layout)
-        if for_generation:
-            hidden = hidden[:, -1]
-        hidden = self.norm(hidden)
+        """Score every token in a [B, S] batch or a packed [T] stream."""
+        hidden = self._decode(input_ids, packing)
         return F.linear(hidden, self.token.weight)
+
+    def next_token_logits(self, prefixes: torch.Tensor) -> torch.Tensor:
+        """Project only the final position of each equal-length prefix."""
+        hidden = self._decode(prefixes)
+        return F.linear(hidden[:, -1], self.token.weight)
+
+    def _decode(
+        self, input_ids: torch.Tensor, packing: SequencePacking | None = None
+    ) -> torch.Tensor:
+        """Resolve token positions once and share the decoder across both paths."""
+        if packing is None:
+            if input_ids.ndim != 2 or input_ids.size(1) == 0:
+                raise ValueError(
+                    "Expected nonempty [batch, sequence] rows without packing"
+                )
+            positions = torch.arange(input_ids.size(1), device=input_ids.device)
+        else:
+            if input_ids.ndim != 1 or input_ids.shape != packing.position_ids.shape:
+                raise ValueError("Packed input must have one position per token in [T]")
+            positions = packing.position_ids
+
+        hidden = self.drop(self.token(input_ids) + self.pos(positions))
+        for block in self.blocks:
+            hidden = block(hidden, packing)
+        return self.norm(hidden)

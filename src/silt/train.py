@@ -29,7 +29,8 @@ def loss(
     model: LanguageModel, batch: PackedBatch, reduction: str = "mean"
 ) -> torch.Tensor:
     """Compute loss on exactly the targets present in this packed batch."""
-    return F.cross_entropy(model(batch), batch.target_ids, reduction=reduction)
+    logits = model(batch.input_ids, packing=batch.packing)
+    return F.cross_entropy(logits, batch.target_ids, reduction=reduction)
 
 
 @torch.no_grad()

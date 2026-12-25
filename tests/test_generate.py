@@ -33,7 +33,7 @@ class GenerationTest(unittest.TestCase):
             self.assertEqual(len(sample(run, 2, checkpoint="last")), 2)
 
     def test_generation_logits(self) -> None:
-        """Match dense next-token scores for single and batched growing prefixes."""
+        """Match batched next-token scores for single and batched growing prefixes."""
         config = LanguageModelConfig(
             n_layer=1, n_head=2, n_embd=16, context_length=4, dropout=0.1, vocab_size=10
         )
@@ -43,5 +43,5 @@ class GenerationTest(unittest.TestCase):
             for length in range(1, 5):
                 inputs = prefixes[:size, :length]
                 torch.testing.assert_close(
-                    model(inputs, for_generation=True), model(inputs)[:, -1]
+                    model.next_token_logits(inputs), model(inputs)[:, -1]
                 )
