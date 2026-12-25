@@ -33,7 +33,7 @@ def run_step(
 
 def check_parity(model: LanguageModel, samples: list[torch.Tensor]) -> dict[str, float]:
     """Check valid logits and every parameter gradient with dropout disabled."""
-    device = model.token.weight.device
+    device = next(model.parameters()).device
     batch = collate_packed_batch(samples).to(str(device))
     padded = pad_sequence(samples, batch_first=True).to(device)
     targets = padded[:, 1:]

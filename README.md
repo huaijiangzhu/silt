@@ -56,8 +56,11 @@ at zero and cumulative offsets delimit causal attention. No padding is needed.
 
 The training loop calls `model(batch.input_ids, packing=batch.packing)` and
 keeps targets in the loss function. The padded benchmark passes a 2D token
-tensor to `model(input_ids)`. Generation calls `model.next_token_logits(prefixes)`
-to project just the final position of each row.
+tensor to `model(input_ids)`. Generation calls `model.next_token_logits(input_ids)`
+to project just the final position of each row. `Transformer` returns contextual
+hidden states. `LanguageModel` projects them with the same weights used for
+token embeddings. New checkpoints place the backbone under `transformer.`.
+The generator also reads older checkpoints with unprefixed keys.
 
 ### Sampling a mixture
 
