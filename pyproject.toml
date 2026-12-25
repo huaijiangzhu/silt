@@ -1,0 +1,23 @@
+[project]
+name = "silt"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "pyarrow==27.0.0",
+    "pydantic==2.14.4",
+    "pylance==15.0.0",
+    "safetensors==0.8.0",
+    "torch==2.16.0",
+]
+
+[dependency-groups]
+archive = [
+    "boto3==1.45.8",
+    "keyring==25.7.0",
+    "pymupdf==2.3",
+    "pyrage==1.4.0",
+]
+
+[tool.uv]
+package = false
+default-groups = ["archive"]
