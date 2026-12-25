@@ -22,12 +22,14 @@ new output directory each time. CPU is the default. Use `--device mps` on
 Apple Silicon or `--device cuda` on a compatible GPU host.
 
 ```sh
-uv venv --python 3.12
-uv pip install -r training/requirements.txt
-.venv/bin/python -m unittest discover -s tests
-.venv/bin/python training/train.py --out runs/silt-001
-.venv/bin/python training/generate.py runs/silt-001 --count 5
+uv sync --locked
+uv run --locked python -m unittest discover -s tests
+uv run --locked python training/train.py --out runs/silt-001
+uv run --locked python training/generate.py runs/silt-001 --count 5
 ```
+
+The default sync includes local archiving dependencies. On a training-only host,
+add `--no-group archive` to both `uv sync` and `uv run`.
 
 ## Training data
 
@@ -66,4 +68,4 @@ Keep source exports in `data/<source>/raw/`. Preserve originals, record provenan
 
 ## Privacy
 
-This repository tracks only this README, the ignore rules, and the listed training and test files by default. Keep archives, reports, credentials, and download links local. Review the staged file list before committing. Never force-add private data.
+This repository tracks only project documentation, uv configuration, ignore rules, training code, and tests by default. Keep archives, reports, credentials, and download links local. Review the staged file list before committing. Never force-add private data.

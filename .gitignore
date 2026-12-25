@@ -20,4 +20,6 @@
 /tests/*
 !/tests/__init__.py
 !/tests/test_training.py
-!/training/requirements.txt
+!/pyproject.toml
+!/uv.lock
+!/.python-version
