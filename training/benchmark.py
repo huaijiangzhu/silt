@@ -19,7 +19,11 @@ def run_step(
     """Time the same forward, cross-entropy and backward work on both paths."""
     model.zero_grad(set_to_none=True)
     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=targets.is_cuda):
-        logits = model(inputs)
+        logits = (
+            model(inputs)
+            if isinstance(inputs, PackedBatch)
+            else model.forward_dense(inputs)
+        )
         objective = F.cross_entropy(
             logits.flatten(0, -2), targets.flatten(), ignore_index=SpecialToken.PAD
         )

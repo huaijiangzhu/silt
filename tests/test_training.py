@@ -319,6 +319,20 @@ class TrainingTest(unittest.TestCase):
             self.assertIn(starts[ids["a"]], (0, 2))
         self.assertEqual(expected, actual)
 
+    def test_generation_logits(self) -> None:
+        """Match dense next-token scores for single and batched growing prefixes."""
+        config = LanguageModelConfig(
+            n_layer=1, n_head=2, n_embd=16, context_length=4, dropout=0.1, vocab_size=10
+        )
+        model = LanguageModel(config).eval()
+        prefixes = torch.tensor([[1, 4, 5, 6], [1, 7, 8, 9]])
+        for size in (1, 2):
+            for length in range(1, 5):
+                inputs = prefixes[:size, :length]
+                torch.testing.assert_close(
+                    model.next_token_logits(inputs), model.forward_dense(inputs)[:, -1]
+                )
+
     def test_sample_checkpoint_selection(self) -> None:
         """Check the default and final weights can generate independently."""
         config = LanguageModelConfig(
@@ -352,10 +366,12 @@ class TrainingTest(unittest.TestCase):
         model = LanguageModel(config)
         x = torch.tensor([[SpecialToken.BOS, 4, 5], [SpecialToken.BOS, 4, 6]])
         y = torch.tensor([[4, 5, SpecialToken.EOS], [4, 6, SpecialToken.EOS]])
-        torch.testing.assert_close(model(x)[0, :2], model(x)[1, :2])
+        torch.testing.assert_close(
+            model.forward_dense(x)[0, :2], model.forward_dense(x)[1, :2]
+        )
 
         batch = collate_packed_batch([torch.cat((a, b[-1:])) for a, b in zip(x, y)])
-        torch.testing.assert_close(model(batch), model(x).flatten(0, 1))
+        torch.testing.assert_close(model(batch), model.forward_dense(x).flatten(0, 1))
         loss(model, batch).backward()
         self.assertTrue(all(torch.isfinite(p.grad).all() for p in model.parameters()))
         with TemporaryDirectory() as tmp:
@@ -363,7 +379,7 @@ class TrainingTest(unittest.TestCase):
             save_file(model.state_dict(), path)
             clone = LanguageModel(config)
             clone.load_state_dict(load_file(path))
-            torch.testing.assert_close(model(x), clone(x))
+            torch.testing.assert_close(model.forward_dense(x), clone.forward_dense(x))
 
 
 if __name__ == "__main__":
