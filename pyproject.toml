@@ -6,6 +6,7 @@ dependencies = [
     "pyarrow==27.0.0",
     "pydantic==2.14.4",
     "pylance==15.0.0",
+    "regex==2026.12.23",
     "safetensors==0.8.0",
     "torch==2.16.0",
 ]

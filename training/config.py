@@ -59,6 +59,10 @@ class TrainingConfig(BaseModel):
     eval_interval: PositiveInt
     max_grad_norm: PositiveFloat
     num_threads: PositiveInt
+    frequency_exponent: float = Field(default=0, ge=0, le=1)
+    source_weights: dict[str, Annotated[float, Field(gt=0, le=1)]] = Field(
+        default_factory=dict
+    )
 
     @model_validator(mode="after")
     def validate_schedule(self) -> Self:

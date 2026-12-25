@@ -3,10 +3,9 @@
 from collections.abc import Iterator
 
 import torch
-from dataset import DocumentDataset
 from tokenizer import SpecialToken
 from torch.nn.utils.rnn import pad_sequence
-from torch.utils.data import DataLoader, Sampler
+from torch.utils.data import DataLoader, Dataset, Sampler
 
 type Batch = tuple[torch.Tensor, torch.Tensor]
 
@@ -20,7 +19,7 @@ class LengthBatchSampler(Sampler[list[int]]):
     """Group sample indices by length, optionally reshuffling each epoch."""
 
     def __init__(
-        self, dataset: DocumentDataset, batch_size: int, rng: torch.Generator | None
+        self, dataset: Dataset[torch.Tensor], batch_size: int, rng: torch.Generator | None
     ) -> None:
         """Cache the power-of-two length bucket for each input sequence."""
         if batch_size < 1:
@@ -65,7 +64,7 @@ def collate_next_token_batch(samples: list[torch.Tensor]) -> Batch:
 
 
 def create_dataloader(
-    dataset: DocumentDataset,
+    dataset: Dataset[torch.Tensor],
     batch_size: int,
     *,
     shuffle_rng: torch.Generator | None = None,
