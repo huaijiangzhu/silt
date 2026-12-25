@@ -44,12 +44,17 @@ class GenerationTest(unittest.TestCase):
             (run / "config.json").write_text(
                 json.dumps({"config": config.model_dump(), "chars": ["a", "b"]})
             )
-            save_file(model.transformer.state_dict(), run / "best.safetensors")
             save_checkpoint(run / "last.safetensors", model, 2)
             torch.manual_seed(42)
-            legacy = sample(run, 8)
-            torch.manual_seed(42)
-            self.assertEqual(legacy, sample(run, 8, checkpoint="last"))
+            expected = sample(run, 8, checkpoint="last")
+            legacy = dict(model.transformer.state_dict())
+            legacy["token.weight"] = legacy.pop("token_embedding.weight")
+            legacy["pos.weight"] = legacy.pop("position_embedding.weight")
+            for prefix in ("", "transformer."):
+                weights = {prefix + key: value for key, value in legacy.items()}
+                save_file(weights, run / "best.safetensors")
+                torch.manual_seed(42)
+                self.assertEqual(sample(run, 8), expected)
 
     def test_generation_logits(self) -> None:
         """Match batched next-token scores for single and batched growing prefixes."""
