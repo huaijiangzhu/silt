@@ -1,0 +1,27 @@
+# Transformer
+
+Keep the three call sites consistent when changing the model.
+
+The training loop calls `model(batch.input_ids, packing=batch.packing)` and
+keeps targets in the loss function. The padded benchmark passes a 2D token
+tensor to `model(input_ids)`. Generation calls `model.next_token_logits(input_ids)`
+to project just the final position of each row. `Transformer` returns contextual
+hidden states. `LanguageModel.lm_head` projects them to vocabulary logits.
+New checkpoints place the backbone under `transformer.`.
+The generator also reads older checkpoints with unprefixed keys.
+
+Generation uses batched causal SDPA on equal-length prefixes. CPU and MPS
+training use FP32 with separate SDPA calls per segment. Keep attention
+probability dropout at zero for parity with CUDA varlen. Embedding, projection
+and MLP dropout remain configurable.
+
+## Weight tying
+
+`model.tie_word_embeddings` defaults to `true`, including for older runs.
+The bias-free LM head shares the token embedding parameter. Safetensors
+stores that matrix once. For an ablation, copy the preset, set only
+`model.tie_word_embeddings` to `false` and use a fresh output directory. This adds
+`vocab_size * n_embd` independent weights initialized with a standard deviation
+of 0.02.
+
+After attention changes, follow the [parity checks](../../../benchmarks/AGENTS.md).
