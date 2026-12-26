@@ -8,14 +8,15 @@ from typing import Self
 
 import regex
 
-from silt.tokenizers.common import GRAPHEME, SpecialToken, Tokenizer
+from silt.tokenizers.common import GRAPHEME, SpecialToken
 
 BYTE_START = len(SpecialToken)
 ALPHABET_START = BYTE_START + 256
 type Pair = tuple[int, int]
 type Word = tuple[int, ...]
 
-# Never merge across scripts, whitespace, digits, emoji or fallback bytes.
+# Match the first code point of each grapheme. The group name identifies
+# its script, so a run like "学习Bücher" splits into "学习" and "Bücher".
 _SCRIPT = regex.compile(r"(?P<han>\p{Han})|(?P<latin>\p{Latin})")
 
 
@@ -92,7 +93,7 @@ def _learn_merges(words: Counter[Word], start: int, limit: int) -> list[Pair]:
     return merges
 
 
-class UnicodeBPE(Tokenizer):
+class UnicodeBPE:
     """Keep frequent graphemes and emit UTF-8 bytes for everything outside the alphabet."""
 
     def __init__(self, alphabet: Sequence[str], merges: Sequence[Pair]) -> None:

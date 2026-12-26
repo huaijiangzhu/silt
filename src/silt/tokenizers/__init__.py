@@ -16,6 +16,7 @@ __all__ = [
     "UnicodeBPE",
     "fit_tokenizer",
     "load_tokenizer",
+    "save_tokenizer",
     "tokenizer_from_state",
 ]
 
@@ -34,6 +35,13 @@ def fit_tokenizer(
             character_coverage=config.character_coverage,
         )
     return CharacterTokenizer.from_documents(all_documents)
+
+
+def save_tokenizer(tokenizer: Tokenizer, path: Path) -> None:
+    """Write the fitted state to a standalone UTF-8 JSON file."""
+    path.write_text(
+        json.dumps(tokenizer.state_dict(), ensure_ascii=False), encoding="utf-8"
+    )
 
 
 def load_tokenizer(path: Path) -> Tokenizer:

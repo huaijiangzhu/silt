@@ -12,6 +12,7 @@ from silt.tokenizers import (
     CharacterTokenizer,
     Tokenizer,
     load_tokenizer,
+    save_tokenizer,
     tokenizer_from_state,
 )
 
@@ -44,7 +45,7 @@ class CheckpointManager:
             json.dumps(metadata, default=str, ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
-        tokenizer.save(run / "tokenizer.json")
+        save_tokenizer(tokenizer, run / "tokenizer.json")
         return cls(run)
 
     def __init__(self, run: Path) -> None:

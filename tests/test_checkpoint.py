@@ -11,7 +11,12 @@ from safetensors import safe_open
 from silt.checkpoint import CheckpointManager, save_checkpoint
 from silt.config import LanguageModelConfig, TrainingConfig
 from silt.models import LanguageModel
-from silt.tokenizers import CharacterTokenizer, UnicodeBPE, load_tokenizer
+from silt.tokenizers import (
+    CharacterTokenizer,
+    UnicodeBPE,
+    load_tokenizer,
+    save_tokenizer,
+)
 
 
 class CheckpointTest(unittest.TestCase):
@@ -26,7 +31,7 @@ class CheckpointTest(unittest.TestCase):
                 CharacterTokenizer.from_documents(docs),
                 UnicodeBPE.fit(docs, vocab_size=320, character_coverage=1),
             ):
-                tok.save(path)
+                save_tokenizer(tok, path)
                 restored = load_tokenizer(path)
                 self.assertEqual(tok.state_dict(), restored.state_dict())
                 self.assertEqual(tok.encode(docs[0]), restored.encode(docs[0]))
