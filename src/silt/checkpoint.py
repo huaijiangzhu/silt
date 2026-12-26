@@ -4,10 +4,11 @@ import json
 from pathlib import Path
 from typing import Self
 
+from pydantic import TypeAdapter
 from safetensors.torch import load_file, save_file
 
-from silt.config import LanguageModelConfig, TrainingConfig
-from silt.models import LanguageModel
+from silt.config import ModelSettings, TrainingConfig
+from silt.models import LanguageModel, MaskedDiffusionModel, build_model
 from silt.tokenizers import (
     Tokenizer,
     load_tokenizer,
@@ -16,7 +17,9 @@ from silt.tokenizers import (
 )
 
 
-def save_checkpoint(path: Path, model: LanguageModel, step: int) -> None:
+def save_checkpoint(
+    path: Path, model: LanguageModel | MaskedDiffusionModel, step: int
+) -> None:
     """Save weights and step atomically, writing tied embeddings only once."""
     state = model.state_dict()
     if model.tie_word_embeddings:
@@ -53,7 +56,7 @@ class CheckpointManager:
         settings = json.loads((run / "config.json").read_text(encoding="utf-8"))
         if "config" in settings:
             self._weights = run
-            self.model_config = LanguageModelConfig.model_validate(settings["config"])
+            model = settings["config"]
             state = settings.get("tokenizer")
             if state is None:
                 state = {"type": "character", "chars": settings["chars"]}
@@ -61,11 +64,20 @@ class CheckpointManager:
         else:
             self._weights = run / "checkpoints"
             self.tokenizer = load_tokenizer(run / "tokenizer.json")
-            self.model_config = LanguageModelConfig(
-                **settings["model"], vocab_size=self.tokenizer.vocab_size
-            )
-        if self.tokenizer.vocab_size != self.model_config.vocab_size:
+            model = settings["model"]
+        if (
+            model.pop("vocab_size", self.tokenizer.vocab_size)
+            != self.tokenizer.vocab_size
+        ):
             raise ValueError("Checkpoint vocabulary size mismatch")
+        # Older runs predate the explicit architecture tag.
+        if "type" not in model:
+            diffusion = model.pop("diffusion", None)
+            if diffusion is None:
+                model["type"] = "autoregressive"
+            else:
+                model.update(type="masked_diffusion", **diffusion)
+        self.model_config = TypeAdapter(ModelSettings).validate_python(model)
 
     def _path(self, name: str) -> Path:
         """Resolve the requested weight file inside this run."""
@@ -73,13 +85,15 @@ class CheckpointManager:
             raise ValueError("Choose best or last checkpoint")
         return self._weights / f"{name}.safetensors"
 
-    def save_model(self, model: LanguageModel, *, name: str, step: int) -> None:
+    def save_model(
+        self, model: LanguageModel | MaskedDiffusionModel, *, name: str, step: int
+    ) -> None:
         """Replace one snapshot without touching the fitted tokenizer."""
         save_checkpoint(self._path(name), model, step)
 
-    def load_model(self, name: str = "best") -> LanguageModel:
+    def load_model(self, name: str = "best") -> LanguageModel | MaskedDiffusionModel:
         """Build the model from the saved configuration and selected weights."""
-        model = LanguageModel(self.model_config)
+        model = build_model(self.model_config, vocab_size=self.tokenizer.vocab_size)
         model.load_checkpoint_weights(load_file(self._path(name)))
         return model
 

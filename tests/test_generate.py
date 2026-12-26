@@ -7,7 +7,7 @@ import torch
 from safetensors.torch import save_file
 
 from silt.checkpoint import save_checkpoint
-from silt.config import LanguageModelConfig
+from silt.config import AutoregressiveConfig
 from silt.generate import sample
 from silt.models import LanguageModel
 
@@ -17,14 +17,22 @@ class GenerationTest(unittest.TestCase):
 
     def test_sample_checkpoint_selection(self) -> None:
         """Check the default and final weights can generate independently."""
-        config = LanguageModelConfig(
-            n_layer=1, n_head=1, n_embd=8, context_length=4, dropout=0, vocab_size=6
+        config = AutoregressiveConfig(
+            n_layer=1, n_head=1, n_embd=8, context_length=4, dropout=0
         )
-        model = LanguageModel(config)
+        model = LanguageModel(config, vocab_size=6)
         with TemporaryDirectory() as tmp:
             run = Path(tmp)
             (run / "config.json").write_text(
-                json.dumps({"config": config.model_dump(), "chars": ["a", "b"]})
+                json.dumps(
+                    {
+                        "config": {
+                            **config.model_dump(exclude={"type"}),
+                            "vocab_size": 6,
+                        },
+                        "chars": ["a", "b"],
+                    }
+                )
             )
             save_checkpoint(run / "best.safetensors", model, 1)
             self.assertEqual(len(sample(run, 2)), 2)
@@ -35,13 +43,14 @@ class GenerationTest(unittest.TestCase):
 
     def test_legacy_weights(self) -> None:
         """Generate the same samples from flat and namespaced checkpoints."""
-        config = LanguageModelConfig(
-            n_layer=1, n_head=1, n_embd=8, context_length=4, dropout=0, vocab_size=6
+        config = AutoregressiveConfig(
+            n_layer=1, n_head=1, n_embd=8, context_length=4, dropout=0
         )
-        model = LanguageModel(config)
+        model = LanguageModel(config, vocab_size=6)
         with TemporaryDirectory() as tmp, torch.random.fork_rng(devices=[]):
             run = Path(tmp)
-            legacy_config = config.model_dump(exclude={"tie_word_embeddings"})
+            legacy_config = config.model_dump(exclude={"tie_word_embeddings", "type"})
+            legacy_config["vocab_size"] = 6
             (run / "config.json").write_text(
                 json.dumps({"config": legacy_config, "chars": ["a", "b"]})
             )
@@ -59,10 +68,10 @@ class GenerationTest(unittest.TestCase):
 
     def test_generation_logits(self) -> None:
         """Match batched next-token scores for single and batched growing prefixes."""
-        config = LanguageModelConfig(
-            n_layer=1, n_head=2, n_embd=16, context_length=4, dropout=0.1, vocab_size=10
+        config = AutoregressiveConfig(
+            n_layer=1, n_head=2, n_embd=16, context_length=4, dropout=0.1
         )
-        model = LanguageModel(config).eval()
+        model = LanguageModel(config, vocab_size=10).eval()
         prefixes = torch.tensor([[1, 4, 5, 6], [1, 7, 8, 9]])
         for size in (1, 2):
             for length in range(1, 5):

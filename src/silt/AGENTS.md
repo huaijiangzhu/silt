@@ -27,7 +27,10 @@ to a fresh output directory.
 - `checkpoints/best.safetensors` stores the weights with the lowest validation loss.
 - `checkpoints/last.safetensors` stores the weights after the final optimizer step.
 
-Generation reads the config, tokenizer and selected weights. Older runs with
+Generation reads the config, tokenizer and selected weights. Keep the CLI in
+`generate.py` and the two sampling loops in `inference/autoregressive.py` and
+`inference/masked_diffusion.py`. Both use the byte constraints in `inference/utf8.py`.
+ Older runs with
 the alphabet or tokenizer embedded in `config.json` and weights in the run
 root can still be loaded.
 
@@ -43,8 +46,8 @@ project root.
 ## Masked diffusion
 
 `configs/loopholing.json` uses the mixed BF16 preset with a bidirectional
-denoiser. Set `model.diffusion.self_conditioning_probability` to 0 in a copy
-for plain masked diffusion. Omit `model.diffusion` for autoregressive training.
+denoiser. Set `model.self_conditioning_probability` to 0 in a copy
+for plain masked diffusion. Use `configs/mixed128.json` for the AR baseline.
 Use the same tokenizer, split, sampling seed and exposure budget for both
 denoisers. Extra no-grad forwards still cost compute.
 

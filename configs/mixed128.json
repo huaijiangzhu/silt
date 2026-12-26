@@ -6,6 +6,7 @@
     "preserve_emoji": true
   },
   "model": {
+    "type": "autoregressive",
     "n_layer": 4,
     "n_head": 4,
     "n_embd": 128,

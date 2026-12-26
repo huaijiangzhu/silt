@@ -8,6 +8,8 @@
 !/src/silt/
 /src/silt/**
 !/src/silt/*.py
+!/src/silt/inference/
+!/src/silt/inference/*.py
 !/src/silt/data/
 !/src/silt/data/*.py
 !/src/silt/models/

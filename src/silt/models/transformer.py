@@ -6,7 +6,7 @@ from typing import Self
 import torch
 from torch import nn
 
-from silt.config import LanguageModelConfig
+from silt.config import ModelConfig
 from silt.data import SequencePacking
 from silt.models.attention import FullAttention
 
@@ -14,13 +14,13 @@ from silt.models.attention import FullAttention
 class TransformerBlock(nn.Module):
     """Combine pre-normalized attention and feed-forward residuals."""
 
-    def __init__(self, config: LanguageModelConfig) -> None:
+    def __init__(self, config: ModelConfig, *, causal: bool) -> None:
         """Build the two residual branches with separate layer norms."""
         super().__init__()
         d = config.n_embd
         self.ln1 = nn.LayerNorm(d, bias=False)
         self.ln2 = nn.LayerNorm(d, bias=False)
-        self.attn = FullAttention(config)
+        self.attn = FullAttention(config, causal=causal)
         self.mlp = nn.Sequential(
             nn.Linear(d, d * 4, bias=False),
             nn.GELU(),
@@ -36,23 +36,20 @@ class TransformerBlock(nn.Module):
         return x + self.mlp(self.ln2(x))
 
 
-class Transformer(nn.Module):
-    """Map token IDs to contextual hidden states within sample boundaries."""
+class TransformerBackbone(nn.Module):
+    """Share position embeddings, Transformer blocks and final normalization."""
 
-    def __init__(self, config: LanguageModelConfig) -> None:
+    def __init__(
+        self, config: ModelConfig, token_embedding: nn.Embedding, *, causal: bool
+    ) -> None:
         """Initialize embeddings and scale residual projections by depth."""
         super().__init__()
         d = config.n_embd
-        self.token_embedding = nn.Embedding(config.vocab_size, d)
-        self.mask_id = config.vocab_size
-        self.mask_embedding = None
-        if config.diffusion:
-            self.mask_embedding = nn.Parameter(torch.empty(d))
-            nn.init.normal_(self.mask_embedding, std=0.02)
+        self.token_embedding = token_embedding
         self.position_embedding = nn.Embedding(config.context_length, d)
         self.drop = nn.Dropout(config.dropout)
         self.blocks = nn.ModuleList(
-            TransformerBlock(config) for _ in range(config.n_layer)
+            TransformerBlock(config, causal=causal) for _ in range(config.n_layer)
         )
         self.norm = nn.LayerNorm(d, bias=False)
         for p in self.parameters():
@@ -62,54 +59,40 @@ class Transformer(nn.Module):
             for p in (b.attn.proj.weight, b.mlp[2].weight):
                 nn.init.normal_(p, std=0.02 / (2 * config.n_layer) ** 0.5)
 
-    def forward(
-        self,
-        input_ids: torch.Tensor,
-        *,
-        packing: SequencePacking | None = None,
-        previous_hidden_states: torch.Tensor | None = None,
+    def _contextualize(
+        self, tokens: torch.Tensor, packing: SequencePacking | None
     ) -> torch.Tensor:
-        """Return one contextual hidden state per token, preserving the token order."""
+        """Add positions and run the stack on batched or packed embeddings."""
         if packing is None:
-            if input_ids.ndim != 2 or input_ids.size(1) == 0:
+            if tokens.ndim != 3 or tokens.size(1) == 0:
                 raise ValueError(
                     "Expected nonempty [batch, sequence] rows without packing"
                 )
-            positions = torch.arange(input_ids.size(1), device=input_ids.device)
+            positions = torch.arange(tokens.size(1), device=tokens.device)
         else:
-            if input_ids.ndim != 1 or input_ids.shape != packing.position_ids.shape:
+            if tokens.ndim != 2 or tokens.shape[:-1] != packing.position_ids.shape:
                 raise ValueError("Packed input must have one position per token in [T]")
             positions = packing.position_ids
 
-        if self.mask_embedding is not None:
-            # The mask is input-only and never takes a BPE or output ID.
-            masked = input_ids == self.mask_id
-            tokens = self.token_embedding(input_ids.masked_fill(masked, 0))
-            tokens = torch.where(masked.unsqueeze(-1), self.mask_embedding, tokens)
-            if previous_hidden_states is not None:
-                tokens = tokens + torch.nn.functional.layer_norm(
-                    previous_hidden_states, (tokens.size(-1),)
-                )
-        else:
-            tokens = self.token_embedding(input_ids)
         hidden_states = self.drop(tokens + self.position_embedding(positions))
         for block in self.blocks:
             hidden_states = block(hidden_states, packing)
         return self.norm(hidden_states)
 
 
-class LanguageModel(nn.Module):
-    """Predict tokens with a bias-free vocabulary projection."""
+class BaseLanguageModel[Backbone: TransformerBackbone](nn.Module):
+    """Share vocabulary projection, weight tying and checkpoint loading."""
 
-    def __init__(self, config: LanguageModelConfig) -> None:
+    def __init__(self, config: ModelConfig, transformer: Backbone) -> None:
         """Optionally share the LM head with the input token embedding table."""
         super().__init__()
-        self.diffusion = config.diffusion
-        self.transformer = Transformer(config)
+        self.transformer = transformer
         self.tie_word_embeddings = config.tie_word_embeddings
         # Keep the CPU dropout stream identical across head ablations.
         with torch.random.fork_rng(devices=[]):
-            self.lm_head = nn.Linear(config.n_embd, config.vocab_size, bias=False)
+            self.lm_head = nn.Linear(
+                config.n_embd, transformer.token_embedding.num_embeddings, bias=False
+            )
             if self.tie_word_embeddings:
                 self.lm_head.weight = self.transformer.token_embedding.weight
             else:
@@ -148,10 +131,3 @@ class LanguageModel(nn.Module):
         """Score every token in a [B, S] batch or a packed [T] stream."""
         hidden_states = self.transformer(input_ids, packing=packing)
         return self.lm_head(hidden_states)
-
-    def next_token_logits(self, input_ids: torch.Tensor) -> torch.Tensor:
-        """Project only the final position of each equal-length prefix."""
-        if self.diffusion:
-            raise ValueError("Use masked denoising for a diffusion checkpoint")
-        hidden_states = self.transformer(input_ids)
-        return self.lm_head(hidden_states[:, -1])

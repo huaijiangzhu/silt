@@ -1,6 +1,10 @@
 # Transformer
 
-Keep the three call sites consistent when changing the model.
+Keep causal prediction in `autoregressive.py` and bidirectional denoising in
+`masked_diffusion.py`. Both use the shared blocks and weight tying in
+`transformer.py`. Build models with the fitted tokenizer vocabulary size.
+
+## Autoregressive model
 
 The training loop calls `model(batch.input_ids, packing=batch.packing)` and
 keeps targets in the loss function. The padded benchmark passes a 2D token
@@ -25,6 +29,8 @@ stores that matrix once. For an ablation, copy the preset, set only
 of 0.02.
 
 After attention changes, follow the [parity checks](../../../benchmarks/AGENTS.md).
+
+## Masked diffusion
 
 For [masked diffusion](../AGENTS.md#masked-diffusion), attend bidirectionally
 inside each sample only. The input-only mask ID follows the fitted vocabulary.

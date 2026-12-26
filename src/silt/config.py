@@ -14,21 +14,10 @@ from pydantic import (
 )
 
 
-class MaskedDiffusionConfig(BaseModel):
-    """Use zero feedback probability for the matched plain masked baseline."""
-
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    self_conditioning_probability: float = Field(ge=0, le=1)
-    sample_length: PositiveInt
-
-
 class ModelConfig(BaseModel):
-    """Describe the decoder independently of the corpus vocabulary."""
+    """Share Transformer settings across model families."""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    diffusion: MaskedDiffusionConfig | None = Field(
-        default=None, exclude_if=lambda value: value is None
-    )
     n_layer: PositiveInt
     n_head: PositiveInt
     n_embd: PositiveInt
@@ -42,17 +31,35 @@ class ModelConfig(BaseModel):
     @model_validator(mode="after")
     def validate_heads(self) -> Self:
         """Require equal-width attention heads."""
-        if self.diffusion and self.diffusion.sample_length > self.context_length:
-            raise ValueError("sample_length exceeds context_length")
         if self.n_embd % self.n_head:
             raise ValueError("n_embd must be divisible by n_head")
         return self
 
 
-class LanguageModelConfig(ModelConfig):
-    """Include the vocabulary size resolved from the training snapshot."""
+class AutoregressiveConfig(ModelConfig):
+    """Predict the next token using causal attention."""
 
-    vocab_size: PositiveInt
+    type: Literal["autoregressive"] = "autoregressive"
+
+
+class MaskedDiffusionConfig(ModelConfig):
+    """Denoise masked tokens with optional hidden-state feedback."""
+
+    type: Literal["masked_diffusion"] = "masked_diffusion"
+    self_conditioning_probability: float = Field(ge=0, le=1)
+    sample_length: PositiveInt
+
+    @model_validator(mode="after")
+    def validate_sample_length(self) -> Self:
+        """Keep the denoising canvas within the position table."""
+        if self.sample_length > self.context_length:
+            raise ValueError("sample_length exceeds context_length")
+        return self
+
+
+ModelSettings = Annotated[
+    AutoregressiveConfig | MaskedDiffusionConfig, Field(discriminator="type")
+]
 
 
 Beta = Annotated[float, Field(ge=0, lt=1)]
@@ -73,7 +80,7 @@ class TrainingConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     tokenizer: UnicodeBPEConfig
-    model: ModelConfig
+    model: ModelSettings
     validation_fraction: float = Field(gt=0, lt=1)
     precision: Literal["fp32", "bf16"]
     max_training_tokens: PositiveInt

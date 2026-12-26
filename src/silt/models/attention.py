@@ -4,18 +4,18 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from silt.config import LanguageModelConfig
+from silt.config import ModelConfig
 from silt.data import SequencePacking
 
 
 class FullAttention(nn.Module):
     """Attend within a single sample, causally for next-token models."""
 
-    def __init__(self, config: LanguageModelConfig) -> None:
+    def __init__(self, config: ModelConfig, *, causal: bool) -> None:
         """Project queries, keys and values together, then mix the heads."""
         super().__init__()
         width = config.n_embd
-        self.causal = config.diffusion is None
+        self.causal = causal
         self.num_heads = config.n_head
         self.qkv = nn.Linear(width, 3 * width, bias=False)
         self.proj = nn.Linear(width, width, bias=False)

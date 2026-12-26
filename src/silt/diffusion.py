@@ -4,7 +4,7 @@ import torch
 from torch.nn import functional as F
 
 from silt.data import PackedBatch, SequencePacking
-from silt.models import LanguageModel
+from silt.models import MaskedDiffusionModel
 
 
 def sample_masks(
@@ -30,12 +30,10 @@ def sample_masks(
 
 
 def denoising_loss(
-    model: LanguageModel, batch: PackedBatch, rng: torch.Generator
+    model: MaskedDiffusionModel, batch: PackedBatch, rng: torch.Generator
 ) -> torch.Tensor:
     """Corrupt a CPU batch and return the masked loss sum on the model device."""
-    config = model.diffusion
-    if config is None:
-        raise ValueError("Denoising requires a bidirectional model")
+    config = model.config
     # target_ids already contains the complete, non-overlapping text and EOS.
     mask, weights = sample_masks(batch.packing, rng)
     device = model.lm_head.weight.device

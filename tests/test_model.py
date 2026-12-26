@@ -7,7 +7,7 @@ from safetensors.torch import load_file
 
 from benchmarks.attention import check_parity
 from silt.checkpoint import save_checkpoint
-from silt.config import LanguageModelConfig
+from silt.config import AutoregressiveConfig
 from silt.data import collate_packed_batch
 from silt.models import LanguageModel, Transformer
 from silt.tokenizers import SpecialToken
@@ -19,10 +19,10 @@ class LanguageModelTest(unittest.TestCase):
 
     def test_transformer_hidden_states(self) -> None:
         """Check both input shapes and the shared projection without an extra head."""
-        config = LanguageModelConfig(
-            n_layer=1, n_head=2, n_embd=16, context_length=8, dropout=0, vocab_size=10
+        config = AutoregressiveConfig(
+            n_layer=1, n_head=2, n_embd=16, context_length=8, dropout=0
         )
-        model = LanguageModel(config)
+        model = LanguageModel(config, vocab_size=10)
         backbone = model.transformer
         self.assertIsInstance(backbone, Transformer)
         rows = torch.tensor([[1, 4, 5], [1, 6, 7]])
@@ -42,16 +42,15 @@ class LanguageModelTest(unittest.TestCase):
         """Only tied heads route output gradients into the embedding parameter."""
         counts = []
         for tied in (True, False):
-            config = LanguageModelConfig(
+            config = AutoregressiveConfig(
                 n_layer=1,
                 n_head=1,
                 n_embd=8,
                 context_length=4,
                 dropout=0,
-                vocab_size=6,
                 tie_word_embeddings=tied,
             )
-            model = LanguageModel(config)
+            model = LanguageModel(config, vocab_size=6)
             counts.append(sum(p.numel() for p in model.parameters()))
             weight = model.transformer.token_embedding.weight
             self.assertIsInstance(model.lm_head, torch.nn.Linear)
@@ -69,48 +68,48 @@ class LanguageModelTest(unittest.TestCase):
             self.assertIs(
                 model.lm_head.weight is model.transformer.token_embedding.weight, tied
             )
-        self.assertEqual(counts[1] - counts[0], config.vocab_size * config.n_embd)
+        self.assertEqual(counts[1] - counts[0], 6 * config.n_embd)
 
     def test_head_checkpoint(self) -> None:
         """Save only independent output weights and strictly reload both modes."""
-        config = LanguageModelConfig(
-            n_layer=1, n_head=1, n_embd=8, context_length=4, dropout=0, vocab_size=6
+        config = AutoregressiveConfig(
+            n_layer=1, n_head=1, n_embd=8, context_length=4, dropout=0
         )
         self.assertTrue(config.tie_word_embeddings)
         rows = torch.tensor([[1, 4, 5]])
         for tied in (True, False):
             config = config.model_copy(update={"tie_word_embeddings": tied})
-            model = LanguageModel(config)
+            model = LanguageModel(config, vocab_size=6)
             with TemporaryDirectory() as tmp:
                 path = Path(tmp) / "weights.safetensors"
                 save_checkpoint(path, model, 1)
                 weights = load_file(path)
             self.assertEqual("lm_head.weight" in weights, not tied)
-            clone = LanguageModel(config)
+            clone = LanguageModel(config, vocab_size=6)
             clone.load_checkpoint_weights(weights)
             self.assertIs(
                 clone.lm_head.weight is clone.transformer.token_embedding.weight, tied
             )
             torch.testing.assert_close(model(rows), clone(rows))
             other = LanguageModel(
-                config.model_copy(update={"tie_word_embeddings": not tied})
+                config.model_copy(update={"tie_word_embeddings": not tied}),
+                vocab_size=6,
             )
             with self.assertRaises((RuntimeError, ValueError)):
                 other.load_checkpoint_weights(weights)
 
     def test_causality_padding_and_checkpoint(self) -> None:
         """Load legacy block_size metadata and verify causal logits and loss."""
-        config = LanguageModelConfig.model_validate(
+        config = AutoregressiveConfig.model_validate(
             {
                 "n_layer": 2,
                 "n_head": 2,
                 "n_embd": 16,
                 "block_size": 8,
                 "dropout": 0.0,
-                "vocab_size": 10,
             }
         )
-        model = LanguageModel(config)
+        model = LanguageModel(config, vocab_size=10)
         x = torch.tensor([[SpecialToken.BOS, 4, 5], [SpecialToken.BOS, 4, 6]])
         y = torch.tensor([[4, 5, SpecialToken.EOS], [4, 6, SpecialToken.EOS]])
         torch.testing.assert_close(model(x)[0, :2], model(x)[1, :2])
@@ -124,16 +123,16 @@ class LanguageModelTest(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "test.safetensors"
             save_checkpoint(path, model, 1)
-            clone = LanguageModel(config)
+            clone = LanguageModel(config, vocab_size=10)
             clone.load_checkpoint_weights(load_file(path))
             torch.testing.assert_close(model(x), clone(x))
 
     def test_sequence_boundaries(self) -> None:
         """Reject missing or mismatched packing before tokens can attend across samples."""
-        config = LanguageModelConfig(
-            n_layer=1, n_head=1, n_embd=8, context_length=8, dropout=0, vocab_size=10
+        config = AutoregressiveConfig(
+            n_layer=1, n_head=1, n_embd=8, context_length=8, dropout=0
         )
-        model = LanguageModel(config)
+        model = LanguageModel(config, vocab_size=10)
         batch = collate_packed_batch([torch.tensor([1, 4, 2]), torch.tensor([1, 5, 2])])
         with self.assertRaises(ValueError):
             model(batch.input_ids)
@@ -146,11 +145,11 @@ class LanguageModelTest(unittest.TestCase):
 
     def test_packed_gradients(self) -> None:
         """Compare unequal segments and a single-token tail with padded SDPA."""
-        config = LanguageModelConfig(
-            n_layer=2, n_head=2, n_embd=64, context_length=8, dropout=0, vocab_size=16
+        config = AutoregressiveConfig(
+            n_layer=2, n_head=2, n_embd=64, context_length=8, dropout=0
         )
         samples = [torch.tensor(s) for s in ([1, 4, 2], [1, 5, 6, 7, 2], [8, 2])]
-        model = LanguageModel(config)
+        model = LanguageModel(config, vocab_size=16)
         check_parity(model, samples)
         batch = collate_packed_batch(samples)
         before = model(batch.input_ids, packing=batch.packing)

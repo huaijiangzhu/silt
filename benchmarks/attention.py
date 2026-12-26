@@ -8,7 +8,7 @@ import torch
 from torch.nn import functional as F
 from torch.nn.utils.rnn import pad_sequence
 
-from silt.config import LanguageModelConfig
+from silt.config import AutoregressiveConfig
 from silt.data import SequencePacking, collate_packed_batch
 from silt.models import LanguageModel
 from silt.tokenizers import SpecialToken
@@ -61,12 +61,13 @@ def benchmark(device: str, iterations: int) -> None:
     """Report synchronized step latency and useful tokens/sec without data loading."""
     torch.manual_seed(42)
     torch.set_num_threads(4)
-    config = LanguageModelConfig(
-        n_layer=4, n_head=4, n_embd=128, context_length=256, dropout=0, vocab_size=4096
+    config = AutoregressiveConfig(
+        n_layer=4, n_head=4, n_embd=128, context_length=256, dropout=0
     )
-    model = LanguageModel(config).to(device)
+    vocab_size = 4096
+    model = LanguageModel(config, vocab_size=vocab_size).to(device)
     lengths = torch.randint(16, 33, (84,)).tolist()
-    samples = [torch.randint(1, config.vocab_size, (n + 1,)) for n in lengths]
+    samples = [torch.randint(1, vocab_size, (n + 1,)) for n in lengths]
     print(json.dumps(check_parity(model, samples)))
     packed = collate_packed_batch(samples).to(device)
     padded = pad_sequence(samples, batch_first=True).to(device)

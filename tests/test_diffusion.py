@@ -12,29 +12,29 @@ import lance
 import pyarrow as pa
 import torch
 
-from silt.config import LanguageModelConfig, MaskedDiffusionConfig, TrainingConfig
+from silt.checkpoint import CheckpointManager, save_checkpoint
+from silt.config import MaskedDiffusionConfig, TrainingConfig
 from silt.data import collate_packed_batch
 from silt.diffusion import denoising_loss, sample_masks
-from silt.generate import denoise, sample
-from silt.models import LanguageModel
-from silt.tokenizers import UnicodeBPE
+from silt.generate import sample
+from silt.inference.masked_diffusion import denoise
+from silt.models import MaskedDiffusionModel
+from silt.tokenizers import UnicodeBPE, save_tokenizer
 from silt.train import loss, train
 
 
-def make_model(probability: float) -> LanguageModel:
+def make_model(probability: float) -> MaskedDiffusionModel:
     """Build a tiny deterministic denoiser with all byte IDs available."""
-    config = LanguageModelConfig(
+    config = MaskedDiffusionConfig(
         n_layer=1,
         n_head=2,
         n_embd=16,
         context_length=8,
         dropout=0,
-        vocab_size=264,
-        diffusion=MaskedDiffusionConfig(
-            self_conditioning_probability=probability, sample_length=6
-        ),
+        self_conditioning_probability=probability,
+        sample_length=6,
     )
-    return LanguageModel(config)
+    return MaskedDiffusionModel(config, vocab_size=264)
 
 
 class DiffusionTest(unittest.TestCase):
@@ -54,7 +54,7 @@ class DiffusionTest(unittest.TestCase):
         model = make_model(0.5)
         a, b = torch.tensor([1, 260, 261, 2]), torch.tensor([1, 263, 2])
         batch = collate_packed_batch([a, b])
-        with self.assertRaisesRegex(ValueError, "causal"):
+        with self.assertRaisesRegex(TypeError, "causal"):
             loss(model, batch)
         packed = model(batch.target_ids, packing=batch.packing)
         separate = torch.cat([model(t[None, 1:])[0] for t in (a, b)])
@@ -141,6 +141,28 @@ class DiffusionTest(unittest.TestCase):
             # Check the entire canvas even when an earlier EOS stops decoding.
             tok.decode([i for i in row if i != 2])
 
+    def test_legacy_diffusion_checkpoint(self) -> None:
+        """Recover the denoiser and input-only mask from a nested preset."""
+        model = make_model(0.5)
+        settings = model.config.model_dump(exclude={"type"})
+        settings["diffusion"] = {
+            key: settings.pop(key)
+            for key in ("self_conditioning_probability", "sample_length")
+        }
+        with TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            (run / "checkpoints").mkdir()
+            (run / "config.json").write_text(json.dumps({"model": settings}))
+            save_tokenizer(UnicodeBPE(list("abcd"), []), run / "tokenizer.json")
+            save_checkpoint(run / "checkpoints/best.safetensors", model, 1)
+            loaded = CheckpointManager(run).load_model()
+        self.assertIsInstance(loaded, MaskedDiffusionModel)
+        self.assertEqual(loaded.config, model.config)
+        mask_id = model.transformer.mask_id
+        ids = torch.tensor([[mask_id, 260, mask_id]])
+        self.assertEqual(loaded(ids).shape[-1], mask_id)
+        torch.testing.assert_close(loaded(ids), model(ids))
+
     def test_training_and_reload(self) -> None:
         """Fit and generate from both snapshots without reporting AR perplexity."""
         presets = Path(__file__).resolve().parents[1] / "configs"
@@ -148,7 +170,11 @@ class DiffusionTest(unittest.TestCase):
         config = TrainingConfig.model_validate_json(
             (presets / "loopholing.json").read_text()
         )
-        preset["model"]["diffusion"] = config.model.diffusion.model_dump()
+        preset["model"].update(
+            config.model.model_dump(
+                include={"type", "self_conditioning_probability", "sample_length"}
+            )
+        )
         preset["max_training_tokens"] = 256
         with TemporaryDirectory() as tmp:
             root = Path(tmp)

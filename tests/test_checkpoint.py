@@ -9,7 +9,7 @@ import torch
 from safetensors import safe_open
 
 from silt.checkpoint import CheckpointManager, save_checkpoint
-from silt.config import LanguageModelConfig, TrainingConfig
+from silt.config import AutoregressiveConfig, TrainingConfig
 from silt.models import LanguageModel
 from silt.tokenizers import UnicodeBPE, load_tokenizer, save_tokenizer
 
@@ -47,7 +47,7 @@ class CheckpointTest(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             run = Path(tmp) / "run"
             store = CheckpointManager.create(run, config, tokenizer, {})
-            model = LanguageModel(store.model_config)
+            model = LanguageModel(store.model_config, vocab_size=tokenizer.vocab_size)
             store.save_model(model, name="best", step=2)
             with torch.no_grad():
                 model.lm_head.weight.add_(1)
@@ -74,19 +74,28 @@ class CheckpointTest(unittest.TestCase):
     def test_inline_bpe(self) -> None:
         """Load BPE runs from before the separate tokenizer file."""
         tok = UnicodeBPE.fit(["abc"] * 2, vocab_size=270, character_coverage=1)
-        config = LanguageModelConfig(
+        config = AutoregressiveConfig(
             n_layer=1,
             n_head=1,
             n_embd=8,
             context_length=4,
             dropout=0,
-            vocab_size=tok.vocab_size,
         )
         with TemporaryDirectory() as tmp:
             run = Path(tmp)
-            state = {"config": config.model_dump(), "tokenizer": tok.state_dict()}
+            state = {
+                "config": {
+                    **config.model_dump(exclude={"type"}),
+                    "vocab_size": tok.vocab_size,
+                },
+                "tokenizer": tok.state_dict(),
+            }
             (run / "config.json").write_text(json.dumps(state))
-            save_checkpoint(run / "best.safetensors", LanguageModel(config), 1)
+            save_checkpoint(
+                run / "best.safetensors",
+                LanguageModel(config, vocab_size=tok.vocab_size),
+                1,
+            )
             store = CheckpointManager(run)
             self.assertEqual(store.tokenizer.encode("abc"), tok.encode("abc"))
             self.assertEqual(store.load_model().lm_head.weight.shape[0], tok.vocab_size)

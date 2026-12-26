@@ -7,7 +7,7 @@ import torch
 from pydantic import ValidationError
 
 from silt.config import UnicodeBPEConfig
-from silt.generate import mask_invalid_utf8
+from silt.inference.utf8 import mask_invalid_utf8
 from silt.tokenizers import (
     SpecialToken,
     UnicodeBPE,

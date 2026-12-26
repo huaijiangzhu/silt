@@ -13,7 +13,7 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
 from silt.checkpoint import CheckpointManager
-from silt.config import LanguageModelConfig, TrainingConfig
+from silt.config import TrainingConfig
 from silt.data import DocumentDataset, PackedBatch, create_dataloader
 from silt.data.documents import (
     keep_probabilities,
@@ -21,7 +21,7 @@ from silt.data.documents import (
     split_documents,
 )
 from silt.diffusion import denoising_loss
-from silt.models import LanguageModel
+from silt.models import LanguageModel, MaskedDiffusionModel, build_model
 from silt.tokenizers import fit_tokenizer
 
 
@@ -29,15 +29,17 @@ def loss(
     model: LanguageModel, batch: PackedBatch, reduction: str = "mean"
 ) -> torch.Tensor:
     """Compute loss on exactly the targets present in this packed batch."""
-    if model.diffusion:
-        raise ValueError("Next-token loss requires causal attention")
+    if isinstance(model, MaskedDiffusionModel):
+        raise TypeError("Next-token loss requires causal attention")
     logits = model(batch.input_ids, packing=batch.packing)
     return F.cross_entropy(logits, batch.target_ids, reduction=reduction)
 
 
 @torch.no_grad()
 def evaluate(
-    model: LanguageModel, loaders: dict[str, DataLoader[PackedBatch]], device: str
+    model: LanguageModel | MaskedDiffusionModel,
+    loaders: dict[str, DataLoader[PackedBatch]],
+    device: str,
 ) -> tuple[float, dict[str, float]]:
     """Weight the combined validation loss by token count across sources."""
     model.eval()
@@ -48,7 +50,7 @@ def evaluate(
     for source, loader in loaders.items():
         subtotal, size = 0.0, 0
         for batch in loader:
-            if model.diffusion:
+            if isinstance(model, MaskedDiffusionModel):
                 subtotal += denoising_loss(model, batch, rng).item()
             else:
                 subtotal += loss(model, batch.to(device), "sum").item()
@@ -126,10 +128,7 @@ def train(args: argparse.Namespace) -> None:
         shuffle_rng=torch.Generator().manual_seed(config.seed + 1),
         sampling_rng=torch.Generator().manual_seed(config.seed + 2),
     )
-    model_config = LanguageModelConfig(
-        **config.model.model_dump(), vocab_size=tokenizer.vocab_size
-    )
-    model = LanguageModel(model_config).to(device)
+    model = build_model(config.model, vocab_size=tokenizer.vocab_size).to(device)
     params = sum(p.numel() for p in model.parameters())
     checkpoints = CheckpointManager.create(
         args.out,
@@ -173,7 +172,7 @@ def train(args: argparse.Namespace) -> None:
         model.train()
         optimizer.zero_grad(set_to_none=True)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device == "cuda"):
-            if model.diffusion:
+            if isinstance(model, MaskedDiffusionModel):
                 objective = denoising_loss(model, batch, noise_rng) / n
             else:
                 objective = loss(model, batch.to(device))
@@ -202,7 +201,7 @@ def train(args: argparse.Namespace) -> None:
                 if device == "cuda"
                 else None,
             }
-            if model.diffusion:
+            if isinstance(model, MaskedDiffusionModel):
                 record["objective"] = "masked_denoising"
             else:
                 record["val_perplexity"] = math.exp(val)
