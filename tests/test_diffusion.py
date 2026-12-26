@@ -62,6 +62,19 @@ class DiffusionTest(unittest.TestCase):
         changed = model(torch.tensor([[260, 263, 2]]))
         self.assertFalse(torch.allclose(packed[0], changed[0, 0]))
 
+    def test_packed_attention_gradients(self) -> None:
+        """Match bidirectional gradients against independent unpadded sequences."""
+        model = make_model(0.5).double()
+        mask_id = model.transformer.mask_id
+        samples = [torch.tensor([1, mask_id, 261, 2]), torch.tensor([1, mask_id, 2])]
+        batch = collate_packed_batch(samples)
+        packed = model(batch.target_ids, packing=batch.packing)
+        separate = torch.cat([model(row[None, 1:])[0] for row in samples])
+        weights = torch.randn_like(packed)
+        packed_grads = torch.autograd.grad(packed, model.parameters(), weights)
+        separate_grads = torch.autograd.grad(separate, model.parameters(), weights)
+        torch.testing.assert_close(packed_grads, separate_grads)
+
     def test_feedback(self) -> None:
         """The teacher sees identical noise, has no graph and runs only when enabled."""
         batch = collate_packed_batch([torch.tensor([1, 260, 261, 262, 2])])
