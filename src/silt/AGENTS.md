@@ -39,3 +39,34 @@ only contain the best checkpoint. Keep these files and generated samples private
 When changing checkpoint formats, test both the new round trip and legacy
 loading. Run `uv run --locked python -m unittest discover -s tests` from the
 project root.
+
+## Masked diffusion
+
+`configs/loopholing.json` uses the mixed BF16 preset with a bidirectional
+denoiser. Set `model.diffusion.self_conditioning_probability` to 0 in a copy
+for plain masked diffusion. Omit `model.diffusion` for autoregressive training.
+Use the same tokenizer, split, sampling seed and exposure budget for both
+denoisers. Extra no-grad forwards still cost compute.
+
+Run from the project root. Replace the example labels with your selected sources, including every weighted source.
+
+```sh
+uv run --locked silt-train --device cuda --config configs/loopholing.json --source essay wechat --out runs/loopholing
+uv run --locked silt-generate runs/loopholing --seed 42 --count 8
+```
+
+For CPU tests use a copy with FP32 and smaller token budgets.
+
+Use packed target IDs as the clean canvas. They include EOS once and exclude
+BOS and the repeated boundary input. Draw a uniform positive mask count per
+sample and a uniform subset of that size. Weight each masked loss by length
+divided by mask count, then normalize by total clean tokens. This is the
+mask-count form of the linear absorbing objective for a time-independent
+predictor. The feedback coin is per batch and shares the same corrupted
+canvas between passes. Keep the first forward outside autograd.
+
+Validation replays fixed masks and feedback draws. Treat `val_loss` as a
+denoising objective, not an AR log likelihood. Do not convert it to AR BPB
+or perplexity. `tokens_seen` measures clean positions including visible ones.
+Generation starts with `sample_length` masks, reveals one token per row per
+step and decodes up to EOS. Finish a UTF-8 scalar before sampling elsewhere.

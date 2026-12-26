@@ -1,0 +1,159 @@
+"""Masked diffusion, hidden feedback and checkpoint integration."""
+
+import argparse
+import io
+import json
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import lance
+import pyarrow as pa
+import torch
+
+from silt.config import LanguageModelConfig, MaskedDiffusionConfig, TrainingConfig
+from silt.data import collate_packed_batch
+from silt.diffusion import denoising_loss, sample_masks
+from silt.generate import denoise, sample
+from silt.models import LanguageModel
+from silt.tokenizers import UnicodeBPE
+from silt.train import loss, train
+
+
+def make_model(probability: float) -> LanguageModel:
+    """Build a tiny deterministic denoiser with all byte IDs available."""
+    config = LanguageModelConfig(
+        n_layer=1,
+        n_head=2,
+        n_embd=16,
+        context_length=8,
+        dropout=0,
+        vocab_size=264,
+        diffusion=MaskedDiffusionConfig(
+            self_conditioning_probability=probability, sample_length=6
+        ),
+    )
+    return LanguageModel(config)
+
+
+class DiffusionTest(unittest.TestCase):
+    """Exercise clean targets and both directions of the hidden-state path."""
+
+    def test_masks(self) -> None:
+        """Never miss a short sample, and preserve each sample's total weight."""
+        batch = collate_packed_batch([torch.tensor([1, 2]), torch.arange(8)])
+        rng = torch.Generator().manual_seed(71)
+        for _ in range(20):
+            mask, weights = sample_masks(batch.packing, rng)
+            self.assertTrue(mask[0])
+            self.assertAlmostEqual(weights[mask].sum().item(), 8, places=5)
+
+    def test_attention(self) -> None:
+        """Future tokens matter within a sample but cannot cross packed boundaries."""
+        model = make_model(0.5)
+        a, b = torch.tensor([1, 260, 261, 2]), torch.tensor([1, 263, 2])
+        batch = collate_packed_batch([a, b])
+        with self.assertRaisesRegex(ValueError, "causal"):
+            loss(model, batch)
+        packed = model(batch.target_ids, packing=batch.packing)
+        separate = torch.cat([model(t[None, 1:])[0] for t in (a, b)])
+        torch.testing.assert_close(packed, separate)
+        changed = model(torch.tensor([[260, 263, 2]]))
+        self.assertFalse(torch.allclose(packed[0], changed[0, 0]))
+
+    def test_feedback(self) -> None:
+        """The teacher sees identical noise, has no graph and runs only when enabled."""
+        batch = collate_packed_batch([torch.tensor([1, 260, 261, 262, 2])])
+        for probability in (0.0, 1.0):
+            model = make_model(probability)
+            calls = []
+
+            def capture(module, args, kwargs, output, calls=calls):
+                calls.append((args[0], kwargs.get("previous_hidden"), output))
+
+            model.transformer.register_forward_hook(capture, with_kwargs=True)
+            value = denoising_loss(model, batch, torch.Generator().manual_seed(42))
+            self.assertEqual(len(calls), 1 + int(probability))
+            noisy, previous, hidden = calls[-1]
+            masked = noisy == 264
+            self.assertTrue(masked.any())
+            torch.testing.assert_close(noisy[~masked], batch.target_ids[~masked])
+            if probability:
+                torch.testing.assert_close(noisy, calls[0][0])
+                self.assertIs(previous, calls[0][2])
+                self.assertFalse(previous.requires_grad)
+            else:
+                self.assertIsNone(previous)
+            expected = torch.nn.functional.cross_entropy(
+                model.lm_head(hidden[masked]), batch.target_ids[masked]
+            )
+            torch.testing.assert_close(value, expected * len(noisy))
+            value.backward()
+            grad = model.transformer.mask_embedding.grad
+            self.assertTrue(torch.isfinite(grad).all())
+            self.assertGreater(grad.norm(), 0)
+
+    def test_sampling(self) -> None:
+        """Start masked and carry the actual preceding hidden state between steps."""
+        for probability in (0.0, 0.5):
+            model = make_model(probability).eval()
+            calls = []
+
+            def capture(module, args, kwargs, output, calls=calls):
+                calls.append((args[0].clone(), kwargs["previous_hidden"], output))
+
+            model.transformer.register_forward_hook(capture, with_kwargs=True)
+            result = denoise(model, 8, 1.0)
+            self.assertEqual(len(calls), 6)
+            for i, (ids, previous, _) in enumerate(calls):
+                self.assertTrue(((ids == 264).sum(1) == 6 - i).all())
+                self.assertIs(previous, calls[i - 1][2] if probability and i else None)
+                torch.testing.assert_close(ids[ids != 264], result[ids != 264])
+            self.assertTrue((result < 264).all())
+
+    def test_byte_sampling(self) -> None:
+        """Out-of-order reveals must leave only complete UTF-8 byte sequences."""
+        model = make_model(0.5).eval()
+        tok = UnicodeBPE(list("abcd"), [])
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(23)
+            rows = denoise(model, 64, 1.0)
+        for row in rows.tolist():
+            # Check the entire canvas even when an earlier EOS stops decoding.
+            tok.decode([i for i in row if i != 2])
+
+    def test_training_and_reload(self) -> None:
+        """Fit and generate from both snapshots without reporting AR perplexity."""
+        presets = Path(__file__).resolve().parents[1] / "configs"
+        preset = json.loads((presets / "tiny.json").read_text())
+        config = TrainingConfig.model_validate_json(
+            (presets / "loopholing.json").read_text()
+        )
+        preset["model"]["diffusion"] = config.model.diffusion.model_dump()
+        preset["max_training_tokens"] = 256
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path, run = root / "data.lance", root / "run"
+            texts = [f"今天 {i}！😂" for i in range(32)]
+            lance.write_dataset(
+                pa.table({"source": ["a"] * 32, "text": texts}), str(path)
+            )
+            settings = root / "config.json"
+            settings.write_text(json.dumps(preset))
+            with redirect_stdout(io.StringIO()):
+                train(
+                    argparse.Namespace(
+                        config=settings,
+                        data=str(path),
+                        version=None,
+                        source=["a"],
+                        out=run,
+                        device="cpu",
+                    )
+                )
+            last = json.loads((run / "metrics.jsonl").read_text().splitlines()[-1])
+            self.assertEqual(last["objective"], "masked_denoising")
+            self.assertNotIn("val_perplexity", last)
+            for name in ("best", "last"):
+                self.assertEqual(len(sample(run, 8, checkpoint=name)), 8)

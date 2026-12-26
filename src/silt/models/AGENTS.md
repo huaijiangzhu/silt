@@ -25,3 +25,9 @@ stores that matrix once. For an ablation, copy the preset, set only
 of 0.02.
 
 After attention changes, follow the [parity checks](../../../benchmarks/AGENTS.md).
+
+For [masked diffusion](../AGENTS.md#masked-diffusion), attend bidirectionally
+inside each sample only. The input-only mask ID follows the fitted vocabulary.
+Carry the entire previous final hidden tensor, normalized at each position,
+into the token embeddings before the next transformer pass. Preserve the
+unconditioned first step. See [Loopholing, equations 5–8](https://arxiv.org/abs/2510.19304).

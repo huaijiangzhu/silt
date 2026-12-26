@@ -1,0 +1,52 @@
+"""Masked diffusion with optional hidden-state feedback (Loopholing, Eq. 5–8)."""
+
+import torch
+from torch.nn import functional as F
+
+from silt.data import PackedBatch, SequencePacking
+from silt.models import LanguageModel
+
+
+def sample_masks(
+    packing: SequencePacking, rng: torch.Generator
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Choose k uniformly in [1, length] and k random positions per segment.
+
+    The length/k weight gives each segment its length times the mean masked
+    loss. This integrates out the noise level for a time-independent denoiser
+    with a linear absorbing schedule. Draw on CPU for device-independent replay.
+    """
+    lengths = packing.cu_seqlens.diff().long()
+    n = packing.position_ids.numel()
+    k = (torch.rand(len(lengths), generator=rng) * lengths).long() + 1
+    segments = torch.arange(len(lengths)).repeat_interleave(lengths)
+    # Regroup a uniform permutation without changing its order inside each segment.
+    perm = torch.randperm(n, generator=rng)
+    order = perm[segments[perm].argsort(stable=True)]
+    ranks = torch.empty(n, dtype=torch.long)
+    ranks[order] = packing.position_ids
+    mask = ranks < k[segments]
+    return mask, (lengths / k)[segments]
+
+
+def denoising_loss(
+    model: LanguageModel, batch: PackedBatch, rng: torch.Generator
+) -> torch.Tensor:
+    """Corrupt a CPU batch and return the masked loss sum on the model device."""
+    config = model.diffusion
+    if config is None:
+        raise ValueError("Denoising requires a bidirectional model")
+    # target_ids already contains the complete, non-overlapping text and EOS.
+    mask, weights = sample_masks(batch.packing, rng)
+    device = model.lm_head.weight.device
+    noisy = batch.target_ids.masked_fill(mask, model.transformer.mask_id).to(device)
+    targets = batch.target_ids.masked_fill(~mask, -100).to(device)
+    packing = batch.packing.to(device)
+    previous = None
+    if torch.rand((), generator=rng).item() < config.self_conditioning_probability:
+        with torch.no_grad():
+            previous = model.transformer(noisy, packing=packing)
+    hidden = model.transformer(noisy, packing=packing, previous_hidden=previous)
+    logits = model.lm_head(hidden)
+    losses = F.cross_entropy(logits, targets, reduction="none")
+    return (losses * weights.to(device)).sum()

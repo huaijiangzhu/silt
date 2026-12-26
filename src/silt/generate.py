@@ -1,4 +1,4 @@
-"""Generate from BOS, with no access to training documents."""
+"""Generate from BOS or a masked canvas without reading training data."""
 
 import argparse
 from pathlib import Path
@@ -6,6 +6,7 @@ from pathlib import Path
 import torch
 
 from silt.checkpoint import CheckpointManager
+from silt.models import LanguageModel
 from silt.tokenizers import SpecialToken, UnicodeBPE
 from silt.tokenizers.unicode_bpe import BYTE_START
 
@@ -54,6 +55,47 @@ def mask_invalid_utf8(
 
 
 @torch.inference_mode()
+def denoise(model: LanguageModel, count: int, temperature: float) -> torch.Tensor:
+    """Reveal one random position per row per step, carrying the last hidden state.
+
+    Finish any UTF-8 byte sequence before picking another position. A lead
+    byte must fit before the next visible token or the end of the canvas.
+    """
+    config = model.diffusion
+    if config is None:
+        raise ValueError("Expected a masked diffusion model")
+    length = config.sample_length
+    mask_id = model.transformer.mask_id
+    canvas = torch.full((count, length), mask_id, dtype=torch.long)
+    priority = torch.rand(count, length)
+    rows = torch.arange(count)
+    previous = None
+    for _ in range(length):
+        hidden = model.transformer(canvas, previous_hidden=previous)
+        if config.self_conditioning_probability > 0:
+            previous = hidden
+        positions = priority.argmax(dim=1)
+        logits = model.lm_head(hidden[rows, positions]) / temperature
+        logits[:, [SpecialToken.PAD, SpecialToken.BOS, SpecialToken.UNK]] = -torch.inf
+        for row, pos in enumerate(positions.tolist()):
+            available = 1
+            while available < 4 and pos + available < length:
+                if canvas[row, pos + available] != mask_id:
+                    break
+                available += 1
+            mask_invalid_utf8(
+                logits[row : row + 1], canvas[row : row + 1, :pos], available
+            )
+        canvas[rows, positions] = torch.multinomial(logits.softmax(-1), 1).flatten()
+        priority[rows, positions] = -1
+        for row, pos in enumerate(positions.tolist()):
+            tail = canvas[row, max(0, pos - 2) : pos + 1].tolist()
+            if _continuation_range(tail) is not None:
+                priority[row, pos + 1] = 2
+    return canvas
+
+
+@torch.inference_mode()
 def sample(
     run: Path, count: int, temperature: float = 0.85, *, checkpoint: str = "best"
 ) -> list[str]:
@@ -62,6 +104,9 @@ def sample(
     tokenizer = checkpoints.tokenizer
     model = checkpoints.load_model(checkpoint)
     model.eval()
+    if model.diffusion:
+        canvas = denoise(model, count, temperature)
+        return [tokenizer.decode(row) for row in canvas.tolist()]
     x = torch.full((count, 1), SpecialToken.BOS, dtype=torch.long)
     for remaining in range(checkpoints.model_config.context_length, 0, -1):
         logits = model.next_token_logits(x) / temperature

@@ -21,6 +21,7 @@
 !/configs/tiny-bf16.json
 !/configs/width128.json
 !/configs/mixed128.json
+!/configs/loopholing.json
 !/benchmarks/
 /benchmarks/*
 !/benchmarks/__init__.py

@@ -14,10 +14,21 @@ from pydantic import (
 )
 
 
+class MaskedDiffusionConfig(BaseModel):
+    """Use zero feedback probability for the matched plain masked baseline."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    self_conditioning_probability: float = Field(ge=0, le=1)
+    sample_length: PositiveInt
+
+
 class ModelConfig(BaseModel):
     """Describe the decoder independently of the corpus vocabulary."""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    diffusion: MaskedDiffusionConfig | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     n_layer: PositiveInt
     n_head: PositiveInt
     n_embd: PositiveInt
@@ -31,6 +42,8 @@ class ModelConfig(BaseModel):
     @model_validator(mode="after")
     def validate_heads(self) -> Self:
         """Require equal-width attention heads."""
+        if self.diffusion and self.diffusion.sample_length > self.context_length:
+            raise ValueError("sample_length exceeds context_length")
         if self.n_embd % self.n_head:
             raise ValueError("n_embd must be divisible by n_head")
         return self
