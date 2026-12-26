@@ -54,3 +54,8 @@ padded keys and an explicit validity mask. For generation, block-causal
 attention over a single growing canvas gives the same dependencies.
 Check packed logits and gradients against independent prefixes in
 `tests/test_block_diffusion.py` when changing either path.
+
+For uniform noise the same number of parameters is used for a learned
+timestep vector in place of the mask embedding. Add t times that vector to
+each token in a noisy block, including unchanged tokens. Use time zero for
+clean prefix copies in packed training and for completed blocks in generation.

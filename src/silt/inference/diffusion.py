@@ -3,6 +3,7 @@
 import torch
 
 from silt.config import BlockDiffusionConfig
+from silt.inference.uniform import denoise_uniform_block
 from silt.inference.utf8 import continuation_range, mask_invalid_utf8
 from silt.models import DiffusionModel
 from silt.tokenizers import SpecialToken
@@ -37,8 +38,11 @@ def generate_blocks(
     for start in range(0, config.context_length, width):
         end = start + width
         canvas = output[active, :end]
-        canvas[:, start:] = model.mask_id
-        _denoise_suffix(model, canvas, start, temperature, feedback=False)
+        if config.noise_type == "uniform":
+            denoise_uniform_block(model, canvas, start, temperature)
+        else:
+            canvas[:, start:] = model.mask_id
+            _denoise_suffix(model, canvas, start, temperature, feedback=False)
         # Positions are revealed out of order. Finish this block before
         # deciding which EOS is first in sequence order.
         block = canvas[:, start:]

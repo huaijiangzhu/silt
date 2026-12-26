@@ -24,8 +24,14 @@ class DiffusionModel(nn.Module):
         self.config = config
         self.token_embedding = nn.Embedding(vocab_size, config.n_embd)
         self.mask_id = vocab_size
-        self.mask_embedding = nn.Parameter(torch.empty(config.n_embd))
-        nn.init.normal_(self.mask_embedding, std=0.02)
+        embedding = nn.Parameter(torch.empty(config.n_embd))
+        nn.init.normal_(embedding, std=0.02)
+        if isinstance(config, BlockDiffusionConfig) and config.noise_type == "uniform":
+            self.timestep_embedding = embedding
+            self.mask_embedding = None
+        else:
+            self.timestep_embedding = None
+            self.mask_embedding = embedding
         self.transformer = Transformer(config, causal=False)
         initialize_weights(self.token_embedding, self.transformer)
         self.lm_head = build_lm_head(
@@ -46,15 +52,23 @@ class DiffusionModel(nn.Module):
         input_ids: torch.Tensor,
         *,
         packing: SequencePacking | None = None,
+        timesteps: torch.Tensor | None = None,
         previous_hidden_states: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Embed the noisy inputs and feedback before selecting positions to score."""
-        masked = input_ids == self.mask_id
-        # Use a valid lookup index until we substitute the shared mask vector.
-        input_embeddings = self.token_embedding(input_ids.masked_fill(masked, 0))
-        input_embeddings = torch.where(
-            masked.unsqueeze(-1), self.mask_embedding, input_embeddings
-        )
+        if self.timestep_embedding is not None:
+            if timesteps is None or timesteps.shape != input_ids.shape:
+                raise ValueError("Uniform diffusion requires a timestep per token")
+            input_embeddings = self.token_embedding(input_ids)
+            input_embeddings = (
+                input_embeddings + timesteps.unsqueeze(-1) * self.timestep_embedding
+            )
+        else:
+            masked = input_ids == self.mask_id
+            input_embeddings = self.token_embedding(input_ids.masked_fill(masked, 0))
+            input_embeddings = torch.where(
+                masked.unsqueeze(-1), self.mask_embedding, input_embeddings
+            )
         if previous_hidden_states is not None:
             input_embeddings = input_embeddings + F.layer_norm(
                 previous_hidden_states, (input_embeddings.size(-1),)
@@ -66,7 +80,10 @@ class DiffusionModel(nn.Module):
         input_ids: torch.Tensor,
         *,
         packing: SequencePacking | None = None,
+        timesteps: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Return clean-token logits at all positions."""
-        hidden_states = self.compute_hidden_states(input_ids, packing=packing)
+        hidden_states = self.compute_hidden_states(
+            input_ids, packing=packing, timesteps=timesteps
+        )
         return self.lm_head(hidden_states)

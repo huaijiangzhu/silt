@@ -31,5 +31,7 @@ For block diffusion, use `configs/block_diffusion.json`. Its
 budget counts original targets including EOS. The extra clean prefix
 representations and unused tail positions add compute only.
 
-Sample a fresh timestep t per block and use the linear masking schedule
-p(t) = t. Each selected position receives a loss weight of 1/t.
+Choose `model.noise_type` for block diffusion. The default `"masked"` replaces
+tokens with an input-only mask. Set `"uniform"` to draw replacement IDs from
+the vocabulary. Both sample a fresh continuous timestep per block and use
+the linear schedule p(t) = t. Use the same block width when comparing them.
