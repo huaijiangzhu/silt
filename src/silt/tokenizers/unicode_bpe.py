@@ -138,14 +138,14 @@ class UnicodeBPE:
     @classmethod
     def fit(
         cls,
-        documents: Sequence[str],
+        texts: Sequence[str],
         *,
         vocab_size: int,
         character_coverage: float,
         preserve_emoji: bool = False,
     ) -> Self:
-        """Fit on training documents only, reserving all byte IDs before merges."""
-        counts = Counter(g for text in documents for g in GRAPHEME.findall(text))
+        """Fit on training texts only, reserving all byte IDs before merges."""
+        counts = Counter(g for text in texts for g in GRAPHEME.findall(text))
         target = counts.total() * character_coverage
         covered = 0
         alphabet = []
@@ -159,7 +159,7 @@ class UnicodeBPE:
         if start > vocab_size:
             raise ValueError(f"Training alphabet requires vocab_size >= {start}")
         ids = {g: i for i, g in enumerate(alphabet, ALPHABET_START)}
-        words = Counter(run for text in documents for run in _training_runs(text, ids))
+        words = Counter(run for text in texts for run in _training_runs(text, ids))
         return cls(alphabet, _learn_merges(words, start, vocab_size))
 
     @property
@@ -175,10 +175,10 @@ class UnicodeBPE:
             "merges": list(self._ranks),
         }
 
-    def encode(self, document: str) -> list[int]:
+    def encode(self, text: str) -> list[int]:
         """Replay saved merges, including cross-class pairs in older vocabularies."""
         ids = [int(SpecialToken.BOS)]
-        for run in _segments(document, self._ids):
+        for run in _segments(text, self._ids):
             while len(run) > 1:
                 rank, pair = min(
                     (self._ranks.get(p, self.vocab_size), p) for p in pairwise(run)

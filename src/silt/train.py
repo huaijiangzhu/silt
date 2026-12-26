@@ -82,12 +82,12 @@ def train(args: argparse.Namespace) -> None:
     unknown = config.source_weights.keys() - {source for source, _ in rows}
     if unknown:
         raise ValueError(f"Unselected sources in source_weights: {sorted(unknown)}")
-    train_documents, val_documents = split_documents(
+    train_texts, val_texts = split_documents(
         [text for _, text in rows],
         validation_fraction=config.validation_fraction,
         rng=torch.Generator().manual_seed(config.seed),
     )
-    held_out = set(val_documents)
+    held_out = set(val_texts)
     validation = defaultdict(list)
     for source, text in rows:
         if text in held_out:
@@ -100,11 +100,9 @@ def train(args: argparse.Namespace) -> None:
             config.source_weights,
         )
     del rows
-    counts = {"train": len(train_documents), "val": len(val_documents)}
-    tokenizer = fit_tokenizer(config.tokenizer, train_documents=train_documents)
-    train_dataset = DocumentDataset(
-        train_documents, tokenizer, config.model.context_length
-    )
+    counts = {"train": len(train_texts), "val": len(val_texts)}
+    tokenizer = fit_tokenizer(config.tokenizer, train_texts)
+    train_dataset = DocumentDataset(train_texts, tokenizer, config.model.context_length)
     val_loaders = {
         source: create_dataloader(
             DocumentDataset(texts, tokenizer, config.model.context_length),
@@ -112,7 +110,7 @@ def train(args: argparse.Namespace) -> None:
         )
         for source, texts in validation.items()
     }
-    del train_documents, val_documents
+    del train_texts, val_texts
     batches = repeat_epochs(
         train_dataset,
         config.tokens_per_batch,

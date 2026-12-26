@@ -20,12 +20,10 @@ __all__ = [
 ]
 
 
-def fit_tokenizer(
-    config: UnicodeBPEConfig, *, train_documents: Sequence[str]
-) -> UnicodeBPE:
+def fit_tokenizer(config: UnicodeBPEConfig, train_texts: Sequence[str]) -> UnicodeBPE:
     """Learn Unicode BPE from the training split alone."""
     return UnicodeBPE.fit(
-        train_documents,
+        train_texts,
         vocab_size=config.vocab_size,
         character_coverage=config.character_coverage,
         preserve_emoji=config.preserve_emoji,
