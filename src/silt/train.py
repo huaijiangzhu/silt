@@ -13,7 +13,7 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
 from silt.checkpoint import CheckpointManager
-from silt.config import TrainingConfig
+from silt.config import BlockDiffusionConfig, TrainingConfig
 from silt.data import DocumentDataset, PackedBatch, create_dataloader
 from silt.data.documents import (
     keep_probabilities,
@@ -202,7 +202,11 @@ def train(args: argparse.Namespace) -> None:
                 else None,
             }
             if isinstance(model, DiffusionModel):
-                record["objective"] = "masked_denoising"
+                record["objective"] = (
+                    f"block_{model.config.noise_type}_denoising"
+                    if isinstance(model.config, BlockDiffusionConfig)
+                    else "masked_denoising"
+                )
             else:
                 record["val_perplexity"] = math.exp(val)
             checkpoints.log_metrics(record)

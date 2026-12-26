@@ -28,8 +28,9 @@ to a fresh output directory.
 - `checkpoints/last.safetensors` stores the weights after the final optimizer step.
 
 Generation reads the config, tokenizer and selected weights. Keep the CLI in
-`generate.py` and the two sampling loops in `inference/autoregressive.py` and
-`inference/diffusion.py`. Both use the byte constraints in `inference/utf8.py`.
+`generate.py`. The sampling loops in `inference/autoregressive.py` and
+`inference/diffusion.py` share the byte constraints
+in `inference/utf8.py`.
 
 Generation uses the best checkpoint by default. To compare it with the final
 weights, run the same generation command twice with `--seed 42` and the same
@@ -60,15 +61,26 @@ uv run --locked silt-generate runs/loopholing --seed 42 --count 8
 For CPU tests use a copy with FP32 and smaller token budgets.
 
 Use packed target IDs as the clean canvas. They include EOS once and exclude
-BOS and the repeated boundary input. Draw a uniform positive mask count per
-sample and a uniform subset of that size. Weight each masked loss by length
-divided by mask count, then normalize by total clean tokens. This is the
-mask-count form of the linear absorbing objective for a time-independent
-predictor. The feedback coin is per batch and shares the same corrupted
+BOS and the repeated boundary input. Sample a time t uniformly in (0, 1] per
+sample. Independently mask each target with probability t. The linear absorbing
+objective weights each masked loss by 1/t before normalization by the total
+number of real tokens. A sample with no masks contributes zero. Do not redraw
+its noise. The feedback coin is per batch and shares the same corrupted
 canvas between passes. Keep the first forward outside autograd.
 
-Validation replays fixed masks and feedback draws. Treat `val_loss` as a
-denoising objective, not an AR log likelihood. Do not convert it to AR BPB
-or perplexity. `tokens_seen` measures clean positions including visible ones.
-Generation starts with `sample_length` masks, reveals one token per row per
-step and decodes up to EOS. Finish a UTF-8 scalar before sampling elsewhere.
+Validation replays fixed times, noise and feedback draws. Plain diffusion
+starts with `sample_length` masks and reveals one token per row per step.
+
+## Block diffusion
+
+Use `configs/block_diffusion.json`. Draw t once per block, independently of
+other blocks. Keep clean prefix copies outside the corruption process. Preserve
+the original EOS exactly once and never score unused tail slots. See [the
+block attention layout](models/AGENTS.md#block-diffusion).
+
+Block diffusion uses the same loss as plain masked diffusion. Fill
+unused positions with input-only masks. Reveal one random position per step.
+Freeze completed blocks and allow EOS at any position. Finish the current
+block before locating its first EOS in text order. Retire finished rows
+independently and report context limit truncations separately. Do not
+interpret the denoising loss as autoregressive perplexity.

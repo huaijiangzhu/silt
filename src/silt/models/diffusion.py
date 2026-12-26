@@ -7,7 +7,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from silt.config import DiffusionConfig
+from silt.config import BlockDiffusionConfig, DiffusionConfig
 from silt.data import SequencePacking
 from silt.models.initialization import build_lm_head, initialize_weights
 from silt.models.transformer import Transformer
@@ -16,7 +16,9 @@ from silt.models.transformer import Transformer
 class DiffusionModel(nn.Module):
     """Denoise token IDs with bidirectional attention and optional hidden feedback."""
 
-    def __init__(self, config: DiffusionConfig, *, vocab_size: int) -> None:
+    def __init__(
+        self, config: DiffusionConfig | BlockDiffusionConfig, *, vocab_size: int
+    ) -> None:
         """Keep noise embeddings separate from the output vocabulary."""
         super().__init__()
         self.config = config

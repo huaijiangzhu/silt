@@ -40,3 +40,17 @@ inside each sample only. The input-only mask ID follows the fitted vocabulary.
 Carry the entire previous final hidden tensor, normalized at each position,
 into the token embeddings before the next transformer pass. Preserve the
 unconditioned first step. See [Loopholing, equations 5–8](https://arxiv.org/abs/2510.19304).
+
+## Block diffusion
+
+For a sample with three blocks A, B and C, train on noisy A′, B′, C′
+and clean A, B in one pass. For B′, gather keys and values from A and
+B′. For C′, gather from A, B and C′. A clean block sees itself and
+earlier clean blocks only. Neither stream may read a different sample.
+
+`BlockPacking` stores the query offsets and key indices once per batch.
+CUDA uses varlen attention with distinct query and key offsets. CPU uses
+padded keys and an explicit validity mask. For generation, block-causal
+attention over a single growing canvas gives the same dependencies.
+Check packed logits and gradients against independent prefixes in
+`tests/test_block_diffusion.py` when changing either path.
