@@ -12,8 +12,8 @@ Check the relevant local guidance for changes to [data](data/AGENTS.md),
 cross an interval and at the end. Training stops after the first complete
 batch that reaches or exceeds the threshold. The learning rate schedule stops
 at the threshold and metrics record the actual number of targets processed.
-Split documents before sampling. Fit BPE on the training split. The character
-baseline builds its alphabet from all selected documents.
+Split documents before sampling. Fit BPE on the training split. New presets
+require explicit Unicode BPE settings. Legacy character runs support generation only.
 
 ## Run artifacts
 
@@ -22,7 +22,7 @@ to a fresh output directory.
 
 - `config.json` holds the validated training preset, including tokenizer settings.
 - `metadata.json` records the runtime arguments, Lance version, document counts and parameter count.
-- `tokenizer.json` stores the fitted vocabulary and, for BPE, the ordered merges. Both checkpoints share this file.
+- `tokenizer.json` stores the fitted vocabulary and the ordered merges. Both checkpoints share this file.
 - `metrics.jsonl` records token counts, training throughput, loss, per-source validation loss, validation perplexity and peak CUDA memory.
 - `checkpoints/best.safetensors` stores the weights with the lowest validation loss.
 - `checkpoints/last.safetensors` stores the weights after the final optimizer step.

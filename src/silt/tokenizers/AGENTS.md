@@ -38,10 +38,9 @@ Apply these boundaries only during fitting. Encoding replays the saved merges
 so existing checkpoints can still use tokens that cross these boundaries.
 
 Generation restores the alphabet and ordered merges from the run. It masks
-invalid byte sequences and leaves room to finish each UTF-8 scalar. For the
-original character baseline, set `"tokenizer": {"type": "character"}` or omit
-the field. This baseline uses the shared alphabet of all selected documents.
-Existing character checkpoints still load.
+invalid byte sequences and leaves room to finish each UTF-8 scalar. Old character
+checkpoints retain a decode-only alphabet for generation. New training runs
+require an explicit Unicode BPE configuration.
 
 Token counts change with tokenization. Compare runs on the same held-out
 documents using a common denominator such as bits per UTF-8 byte. Token-level

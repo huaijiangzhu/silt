@@ -11,38 +11,39 @@ from safetensors import safe_open
 from silt.checkpoint import CheckpointManager, save_checkpoint
 from silt.config import LanguageModelConfig, TrainingConfig
 from silt.models import LanguageModel
-from silt.tokenizers import (
-    CharacterTokenizer,
-    UnicodeBPE,
-    load_tokenizer,
-    save_tokenizer,
-)
+from silt.tokenizers import UnicodeBPE, load_tokenizer, save_tokenizer
 
 
 class CheckpointTest(unittest.TestCase):
     """Check fitted tokenizers independently of any training data."""
 
-    def test_standalone_tokenizers(self) -> None:
-        """Round-trip both tokenizers from just their own files."""
+    def test_standalone_tokenizer(self) -> None:
+        """Round-trip BPE from its standalone file."""
         docs = ["学习Bücher🙂"] * 3
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "tokenizer.json"
-            for tok in (
-                CharacterTokenizer.from_documents(docs),
-                UnicodeBPE.fit(docs, vocab_size=320, character_coverage=1),
-            ):
-                save_tokenizer(tok, path)
-                restored = load_tokenizer(path)
-                self.assertEqual(tok.state_dict(), restored.state_dict())
-                self.assertEqual(tok.encode(docs[0]), restored.encode(docs[0]))
+            tok = UnicodeBPE.fit(docs, vocab_size=320, character_coverage=1)
+            save_tokenizer(tok, path)
+            restored = load_tokenizer(path)
+            self.assertIsInstance(restored, UnicodeBPE)
+            self.assertEqual(tok.state_dict(), restored.state_dict())
+            self.assertEqual(tok.encode(docs[0]), restored.encode(docs[0]))
+
+    def test_legacy_character_decoder(self) -> None:
+        """Preserve character ID order, grapheme clusters and EOS in old runs."""
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "tokenizer.json"
+            state = {"type": "character", "chars": ["乙", "甲", "👩‍💻"]}
+            path.write_text(json.dumps(state))
+            decoder = load_tokenizer(path)
+            self.assertEqual(decoder.vocab_size, 7)
+            self.assertEqual(decoder.decode([1, 5, 4, 3, 6, 2, 4]), "甲乙👩‍💻")
 
     def test_shared_state(self) -> None:
         """Keep best and last independent while sharing the fitted tokenizer."""
         path = Path(__file__).resolve().parents[1] / "configs/tiny.json"
-        preset = json.loads(path.read_text())
-        preset["tokenizer"] = {"type": "character"}
-        config = TrainingConfig.model_validate(preset)
-        tokenizer = CharacterTokenizer(["乙", "甲"])
+        config = TrainingConfig.model_validate_json(path.read_text())
+        tokenizer = UnicodeBPE.fit(["甲乙"], vocab_size=320, character_coverage=1)
         with TemporaryDirectory() as tmp:
             run = Path(tmp) / "run"
             store = CheckpointManager.create(run, config, tokenizer, {})

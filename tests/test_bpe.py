@@ -25,7 +25,6 @@ class UnicodeBPETest(unittest.TestCase):
         tokenizer = fit_tokenizer(
             UnicodeBPEConfig(type="unicode_bpe", vocab_size=300, character_coverage=1),
             train_documents=["甲"],
-            all_documents=["甲", "乙"],
         )
         self.assertEqual(tokenizer.vocab_size, ALPHABET_START + 1)
         self.assertEqual(
@@ -62,9 +61,7 @@ class UnicodeBPETest(unittest.TestCase):
             character_coverage=0.8,
             preserve_emoji=True,
         )
-        tok = fit_tokenizer(
-            config, train_documents=[text], all_documents=[text, "🫠"]
-        )
+        tok = fit_tokenizer(config, train_documents=[text])
         restored = tokenizer_from_state(json.loads(json.dumps(tok.state_dict())))
         self.assertCountEqual(restored.alphabet, ["甲", *emoji])
         for unit in emoji:

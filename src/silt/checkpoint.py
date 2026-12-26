@@ -9,7 +9,6 @@ from safetensors.torch import load_file, save_file
 from silt.config import LanguageModelConfig, TrainingConfig
 from silt.models import LanguageModel
 from silt.tokenizers import (
-    CharacterTokenizer,
     Tokenizer,
     load_tokenizer,
     save_tokenizer,
@@ -55,11 +54,10 @@ class CheckpointManager:
         if "config" in settings:
             self._weights = run
             self.model_config = LanguageModelConfig.model_validate(settings["config"])
-            self.tokenizer = (
-                tokenizer_from_state(settings["tokenizer"])
-                if "tokenizer" in settings
-                else CharacterTokenizer(settings["chars"])
-            )
+            state = settings.get("tokenizer")
+            if state is None:
+                state = {"type": "character", "chars": settings["chars"]}
+            self.tokenizer = tokenizer_from_state(state)
         else:
             self._weights = run / "checkpoints"
             self.tokenizer = load_tokenizer(run / "tokenizer.json")

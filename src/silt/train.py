@@ -82,9 +82,8 @@ def train(args: argparse.Namespace) -> None:
     unknown = config.source_weights.keys() - {source for source, _ in rows}
     if unknown:
         raise ValueError(f"Unselected sources in source_weights: {sorted(unknown)}")
-    documents = [text for _, text in rows]
     train_documents, val_documents = split_documents(
-        documents,
+        [text for _, text in rows],
         validation_fraction=config.validation_fraction,
         rng=torch.Generator().manual_seed(config.seed),
     )
@@ -102,9 +101,7 @@ def train(args: argparse.Namespace) -> None:
         )
     del rows
     counts = {"train": len(train_documents), "val": len(val_documents)}
-    tokenizer = fit_tokenizer(
-        config.tokenizer, train_documents=train_documents, all_documents=documents
-    )
+    tokenizer = fit_tokenizer(config.tokenizer, train_documents=train_documents)
     train_dataset = DocumentDataset(
         train_documents, tokenizer, config.model.context_length
     )
@@ -115,7 +112,7 @@ def train(args: argparse.Namespace) -> None:
         )
         for source, texts in validation.items()
     }
-    del documents, train_documents, val_documents
+    del train_documents, val_documents
     batches = repeat_epochs(
         train_dataset,
         config.tokens_per_batch,

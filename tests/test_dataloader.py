@@ -9,7 +9,7 @@ from silt.data import (
     create_dataloader,
 )
 from silt.data.documents import split_documents
-from silt.tokenizers import CharacterTokenizer, SpecialToken
+from silt.tokenizers import SpecialToken, UnicodeBPE
 from silt.train import repeat_epochs
 
 
@@ -33,7 +33,7 @@ class DataLoaderTest(unittest.TestCase):
     def test_token_sampler(self) -> None:
         """Cover exact boundaries, partial tails and oversize samples."""
         docs = ["ab", "c", "de", "fgh"]
-        dataset = DocumentDataset(docs, CharacterTokenizer.from_documents(docs), 4)
+        dataset = DocumentDataset(docs, UnicodeBPE(list("abcdefgh"), []), 4)
         self.assertEqual(list(TokenBatchSampler(dataset, 5)), [[0, 1], [2], [3]])
         with self.assertRaises(ValueError):
             TokenBatchSampler(dataset, 3)
@@ -45,7 +45,7 @@ class DataLoaderTest(unittest.TestCase):
             documents, validation_fraction=0.05, rng=torch.Generator().manual_seed(42)
         )
         self.assertEqual(len(val), 2)
-        tokenizer = CharacterTokenizer.from_documents(documents)
+        tokenizer = UnicodeBPE(list("0123456789"), [])
         dataset = DocumentDataset(train, tokenizer, 8)
         val_loader = create_dataloader(DocumentDataset(val, tokenizer, 8), 8)
 
@@ -68,7 +68,7 @@ class DataLoaderTest(unittest.TestCase):
     def test_epoch_selection(self) -> None:
         """Pack the selected document only, including its final target."""
         docs = ["abc", "d", "ef"]
-        tokenizer = CharacterTokenizer.from_documents(docs)
+        tokenizer = UnicodeBPE(list("abcdef"), [])
         dataset = DocumentDataset(docs, tokenizer, 2)
         selected = repeat_epochs(
             dataset,

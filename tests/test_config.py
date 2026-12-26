@@ -25,14 +25,16 @@ class ConfigTest(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 TrainingConfig.model_validate(values)
 
-    def test_legacy_tokenizer(self) -> None:
-        """Preserve the character baseline for presets without tokenizer settings."""
+    def test_require_bpe(self) -> None:
+        """Reject character training and missing tokenizer settings."""
         path = Path(__file__).resolve().parents[1] / "configs/default.json"
         settings = json.loads(path.read_text())
         settings.pop("tokenizer")
-        self.assertEqual(
-            TrainingConfig.model_validate(settings).tokenizer.type, "character"
-        )
+        with self.assertRaises(ValidationError):
+            TrainingConfig.model_validate(settings)
+        settings["tokenizer"] = {"type": "character"}
+        with self.assertRaises(ValidationError):
+            TrainingConfig.model_validate(settings)
 
     def test_mixture_settings(self) -> None:
         """Reject weights outside the range for independent document draws."""

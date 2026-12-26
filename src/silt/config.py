@@ -45,13 +45,6 @@ class LanguageModelConfig(ModelConfig):
 Beta = Annotated[float, Field(ge=0, lt=1)]
 
 
-class CharacterConfig(BaseModel):
-    """Use the original shared grapheme alphabet for baseline experiments."""
-
-    model_config = ConfigDict(extra="forbid")
-    type: Literal["character"] = "character"
-
-
 class UnicodeBPEConfig(BaseModel):
     """Set the vocabulary cap and fraction of training graphemes to retain."""
 
@@ -66,9 +59,7 @@ class TrainingConfig(BaseModel):
     """Validate the model, data split, optimizer and schedule together."""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    tokenizer: CharacterConfig | UnicodeBPEConfig = Field(
-        default_factory=CharacterConfig, discriminator="type"
-    )
+    tokenizer: UnicodeBPEConfig
     model: ModelConfig
     validation_fraction: float = Field(gt=0, lt=1)
     precision: Literal["fp32", "bf16"]
