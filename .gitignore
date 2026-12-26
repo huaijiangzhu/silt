@@ -30,3 +30,8 @@
 !/pyproject.toml
 !/uv.lock
 !/.python-version
+!/src/silt/data/AGENTS.md
+!/src/silt/models/AGENTS.md
+!/benchmarks/AGENTS.md
+!/configs/AGENTS.md
+!/src/silt/AGENTS.md
