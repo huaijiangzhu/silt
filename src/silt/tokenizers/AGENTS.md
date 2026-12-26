@@ -27,11 +27,15 @@ keeps its case, whitespace, punctuation and original Unicode representation.
 
 The budget includes four special IDs, 256 byte IDs, the retained alphabet and
 learned merges. Raise the cap or lower coverage if the base vocabulary cannot
-fit. Allow merges across scripts, digits, punctuation and whitespace within a
-document. Keep emoji, fallback bytes and special tokens out of merges. Never
-learn pairs across document boundaries. Training stops
-at the vocabulary cap or when no pair occurs twice. Model dimensions use the
-actual vocabulary size.
+fit. Training stops at the vocabulary cap or when no pair occurs twice.
+Model dimensions use the actual vocabulary size.
+
+Learn pairs within runs of Han, Latin, decimal digits or punctuation. A Latin
+run can include one leading ASCII space. Keep other whitespace, emoji,
+fallback bytes and special tokens separate. Never learn pairs across documents.
+
+Apply these boundaries only during fitting. Encoding replays the saved merges
+so existing checkpoints can still use tokens that cross these boundaries.
 
 Generation restores the alphabet and ordered merges from the run. It masks
 invalid byte sequences and leaves room to finish each UTF-8 scalar. For the

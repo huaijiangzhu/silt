@@ -1,4 +1,4 @@
-"""Learn BPE merges across ordinary graphemes within each document."""
+"""Learn BPE merges within runs of Han, Latin, decimal digits and punctuation."""
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Sequence
@@ -19,6 +19,36 @@ type Word = tuple[int, ...]
 _EMOJI_PATTERN = regex.compile(
     r"[\p{Extended_Pictographic}\p{Regional_Indicator}\p{Emoji_Modifier}]|[0-9#*]\uFE0F?\u20E3"
 )
+
+_MERGE_CLASS_PATTERN = regex.compile(
+    r"(?P<han>\p{Han})|(?P<latin>\p{Latin})|(?P<digits>\p{Nd})|(?P<punctuation>\p{P})"
+)
+
+
+def _training_runs(text: str, alphabet: dict[str, int]) -> Iterator[Word]:
+    """Group like graphemes and allow one leading ASCII space on Latin runs."""
+    run = []
+    previous = None
+    for grapheme in GRAPHEME.findall(text):
+        token = alphabet.get(grapheme)
+        match = _MERGE_CLASS_PATTERN.match(grapheme)
+        kind = match.lastgroup if match else None
+        if token is None or _EMOJI_PATTERN.match(grapheme):
+            kind = None
+        elif grapheme == " ":
+            kind = "space"
+
+        same_class = kind == previous and kind != "space"
+        joins_latin = previous == "space" and kind == "latin"
+        if not (same_class or joins_latin):
+            if len(run) > 1:
+                yield tuple(run)
+            run.clear()
+        if kind is not None and token is not None:
+            run.append(token)
+        previous = kind
+    if len(run) > 1:
+        yield tuple(run)
 
 
 def _segments(text: str, alphabet: dict[str, int]) -> Iterator[Word]:
@@ -129,9 +159,7 @@ class UnicodeBPE:
         if start > vocab_size:
             raise ValueError(f"Training alphabet requires vocab_size >= {start}")
         ids = {g: i for i, g in enumerate(alphabet, ALPHABET_START)}
-        words = Counter(
-            run for text in documents for run in _segments(text, ids) if len(run) > 1
-        )
+        words = Counter(run for text in documents for run in _training_runs(text, ids))
         return cls(alphabet, _learn_merges(words, start, vocab_size))
 
     @property
@@ -148,7 +176,7 @@ class UnicodeBPE:
         }
 
     def encode(self, document: str) -> list[int]:
-        """Replay the earliest available merge within each segment."""
+        """Replay saved merges, including cross-class pairs in older vocabularies."""
         ids = [int(SpecialToken.BOS)]
         for run in _segments(document, self._ids):
             while len(run) > 1:
