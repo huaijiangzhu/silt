@@ -2,7 +2,8 @@
 
 Keep run settings reproducible. Load hyperparameters from the selected
 [preset](../../configs/AGENTS.md) and record runtime arguments separately.
-Check the relevant local guidance for changes to [data](data/AGENTS.md) or [models](models/AGENTS.md).
+Check the relevant local guidance for changes to [data](data/AGENTS.md),
+[tokenizers](tokenizers/AGENTS.md) or [models](models/AGENTS.md).
 
 ## Token accounting
 
@@ -11,17 +12,24 @@ Check the relevant local guidance for changes to [data](data/AGENTS.md) or [mode
 cross an interval and at the end. Training stops after the first complete
 batch that reaches or exceeds the threshold. The learning rate schedule stops
 at the threshold and metrics record the actual number of targets processed.
-Split documents before sampling.
+Split documents before sampling. Fit BPE on the training split. The character
+baseline builds its alphabet from all selected documents.
 
 ## Run artifacts
 
-Use `--version` to pin the Lance snapshot. Each run writes four files to
-the output directory.
+Use `--version` to pin the Lance snapshot. Each run writes the following files
+to a fresh output directory.
 
-- `config.json` records the effective settings, arguments (including sources), alphabet and snapshot.
+- `config.json` holds the validated training preset, including tokenizer settings.
+- `metadata.json` records the runtime arguments, Lance version, document counts and parameter count.
+- `tokenizer.json` stores the fitted vocabulary and, for BPE, the ordered merges. Both checkpoints share this file.
 - `metrics.jsonl` records token counts, training throughput, loss, per-source validation loss, validation perplexity and peak CUDA memory.
-- `best.safetensors` stores the weights with the lowest validation loss.
-- `last.safetensors` stores the weights after the final optimizer step.
+- `checkpoints/best.safetensors` stores the weights with the lowest validation loss.
+- `checkpoints/last.safetensors` stores the weights after the final optimizer step.
+
+Generation reads the config, tokenizer and selected weights. Older runs with
+the alphabet or tokenizer embedded in `config.json` and weights in the run
+root can still be loaded.
 
 Generation uses the best checkpoint by default. To compare it with the final
 weights, run the same generation command twice with `--seed 42` and the same

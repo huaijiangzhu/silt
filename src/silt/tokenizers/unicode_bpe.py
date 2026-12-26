@@ -1,4 +1,4 @@
-"""Learn ranked Unicode merges within script runs, leaving fallback bytes intact."""
+"""Learn BPE merges within Han and Latin runs, leaving fallback bytes intact."""
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Sequence
@@ -15,30 +15,33 @@ ALPHABET_START = BYTE_START + 256
 type Pair = tuple[int, int]
 type Word = tuple[int, ...]
 
-# Match the first code point of each grapheme. The group name identifies
-# its script, so a run like "学习Bücher" splits into "学习" and "Bücher".
-_SCRIPT = regex.compile(r"(?P<han>\p{Han})|(?P<latin>\p{Latin})")
+_HAN_OR_LATIN_PATTERN = regex.compile(r"(?P<han>\p{Han})|(?P<latin>\p{Latin})")
+
+
+def get_merge_group(grapheme: str) -> str | None:
+    """Classify a grapheme by its first code point. None marks a merge boundary."""
+    match = _HAN_OR_LATIN_PATTERN.match(grapheme)
+    return match.lastgroup if match else None
 
 
 def _segments(text: str, alphabet: dict[str, int]) -> Iterator[Word]:
     """Yield mergeable runs and isolated tokens, preserving every input byte."""
     run = []
-    previous = None
-    for unit in GRAPHEME.findall(text):
-        token = alphabet.get(unit)
-        match = _SCRIPT.match(unit)
-        script = match.lastgroup if match and token is not None else None
-        if run and script != previous:
+    previous_merge_group = None
+    for grapheme in GRAPHEME.findall(text):
+        token = alphabet.get(grapheme)
+        merge_group = get_merge_group(grapheme) if token is not None else None
+        if run and merge_group != previous_merge_group:
             yield tuple(run)
             run.clear()
         if token is None:
-            for byte in unit.encode("utf-8"):
+            for byte in grapheme.encode("utf-8"):
                 yield (BYTE_START + byte,)
-        elif script:
+        elif merge_group is not None:
             run.append(token)
         else:
             yield (token,)
-        previous = script
+        previous_merge_group = merge_group
     if run:
         yield tuple(run)
 
