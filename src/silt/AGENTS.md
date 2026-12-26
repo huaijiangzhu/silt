@@ -46,8 +46,11 @@ project root.
 ## Masked diffusion
 
 `configs/loopholing.json` uses the mixed BF16 preset with a bidirectional
-denoiser. Set `model.self_conditioning_probability` to 0 in a copy
-for plain masked diffusion. Use `configs/mixed128.json` for the AR baseline.
+denoiser. Set `model.loopholing.feedback` to `"none"` for plain masked diffusion.
+With `"hidden_states"`, sampling carries feedback after the first step.
+The nested `self_conditioning_probability` controls only the extra forward
+in the denoising loss during training and validation.
+Use `configs/mixed128.json` for the AR baseline.
 Use the same tokenizer, split, sampling seed and exposure budget for both
 denoisers. Extra no-grad forwards still cost compute.
 

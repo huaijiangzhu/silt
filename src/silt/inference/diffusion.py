@@ -9,7 +9,7 @@ from silt.tokenizers import SpecialToken
 
 @torch.inference_mode()
 def denoise(model: DiffusionModel, count: int, temperature: float) -> torch.Tensor:
-    """Reveal one random position per row per step, carrying the last hidden state.
+    """Reveal one random position per row per step, optionally carrying hidden states.
 
     Finish any UTF-8 byte sequence before picking another position. A lead
     byte must fit before the next visible token or the end of the canvas.
@@ -25,7 +25,7 @@ def denoise(model: DiffusionModel, count: int, temperature: float) -> torch.Tens
         hidden_states = model.transformer(
             canvas, previous_hidden_states=previous_hidden_states
         )
-        if config.self_conditioning_probability > 0:
+        if config.loopholing.feedback == "hidden_states":
             previous_hidden_states = hidden_states
         positions = priority.argmax(dim=1)
         logits = model.lm_head(hidden_states[rows, positions]) / temperature

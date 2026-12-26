@@ -79,6 +79,17 @@ class CheckpointManager:
                 model.update(type="diffusion", **diffusion)
         elif model["type"] == "masked_diffusion":
             model["type"] = "diffusion"
+        # Legacy checkpoints used a zero training rate to disable sampling feedback.
+        if (
+            model["type"] == "diffusion"
+            and "self_conditioning_probability" in model
+            and "loopholing" not in model
+        ):
+            probability = model.pop("self_conditioning_probability")
+            model["loopholing"] = {
+                "feedback": "none" if probability == 0 else "hidden_states",
+                "self_conditioning_probability": probability,
+            }
         self.model_config = TypeAdapter(ModelSettings).validate_python(model)
 
     def _path(self, name: str) -> Path:

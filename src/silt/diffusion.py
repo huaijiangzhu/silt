@@ -33,7 +33,7 @@ def denoising_loss(
     model: DiffusionModel, batch: PackedBatch, rng: torch.Generator
 ) -> torch.Tensor:
     """Corrupt a CPU batch and return the masked loss sum on the model device."""
-    config = model.config
+    loopholing = model.config.loopholing
     # target_ids already contains the complete, non-overlapping text and EOS.
     mask, weights = sample_masks(batch.packing, rng)
     device = model.lm_head.weight.device
@@ -41,7 +41,12 @@ def denoising_loss(
     targets = batch.target_ids.masked_fill(~mask, -100).to(device)
     packing = batch.packing.to(device)
     previous_hidden_states = None
-    if torch.rand((), generator=rng).item() < config.self_conditioning_probability:
+    # Consume one draw in both baselines so later batches get identical masks.
+    draw = torch.rand((), generator=rng).item()
+    if (
+        loopholing.feedback == "hidden_states"
+        and draw < loopholing.self_conditioning_probability
+    ):
         with torch.no_grad():
             previous_hidden_states = model.transformer(noisy, packing=packing)
     hidden_states = model.transformer(

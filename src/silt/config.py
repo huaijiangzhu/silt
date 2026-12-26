@@ -42,11 +42,19 @@ class AutoregressiveConfig(ModelConfig):
     type: Literal["autoregressive"] = "autoregressive"
 
 
+class LoopholingConfig(BaseModel):
+    """Choose the feedback representation and training self-conditioning rate."""
+
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    feedback: Literal["none", "hidden_states"] = "none"
+    self_conditioning_probability: float = Field(default=0.5, ge=0, le=1)
+
+
 class DiffusionConfig(ModelConfig):
     """Denoise masked tokens with optional hidden-state feedback."""
 
     type: Literal["diffusion"] = "diffusion"
-    self_conditioning_probability: float = Field(ge=0, le=1)
+    loopholing: LoopholingConfig = Field(default_factory=LoopholingConfig)
     sample_length: PositiveInt
 
     @model_validator(mode="after")

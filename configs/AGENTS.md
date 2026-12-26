@@ -19,5 +19,9 @@ See [sampling](../src/silt/data/AGENTS.md) and
 for warmup, evaluation intervals and the training budget.
 
 Set `model.type` to `autoregressive` or `diffusion`. Only diffusion
-takes `model.sample_length` and `model.self_conditioning_probability`.
+takes `model.sample_length` and the `model.loopholing` settings.
+Set `model.loopholing.feedback` to `"none"` (default) for plain diffusion.
+With `"hidden_states"`, sampling
+carries hidden states after the first step even when the training
+`self_conditioning_probability` is zero.
 Keep shared fields in `ModelConfig` and model-specific validation in its subclasses.

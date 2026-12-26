@@ -7,13 +7,14 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Literal
 
 import lance
 import pyarrow as pa
 import torch
 
 from silt.checkpoint import CheckpointManager, save_checkpoint
-from silt.config import DiffusionConfig, TrainingConfig
+from silt.config import DiffusionConfig, LoopholingConfig, TrainingConfig
 from silt.data import collate_packed_batch
 from silt.diffusion import denoising_loss, sample_masks
 from silt.generate import sample
@@ -23,7 +24,9 @@ from silt.tokenizers import UnicodeBPE, save_tokenizer
 from silt.train import loss, train
 
 
-def make_model(probability: float) -> DiffusionModel:
+def make_model(
+    probability: float, *, feedback: Literal["none", "hidden_states"] = "hidden_states"
+) -> DiffusionModel:
     """Build a tiny deterministic denoiser with all byte IDs available."""
     config = DiffusionConfig(
         n_layer=1,
@@ -31,7 +34,9 @@ def make_model(probability: float) -> DiffusionModel:
         n_embd=16,
         context_length=8,
         dropout=0,
-        self_conditioning_probability=probability,
+        loopholing=LoopholingConfig(
+            feedback=feedback, self_conditioning_probability=probability
+        ),
         sample_length=6,
     )
     return DiffusionModel(config, vocab_size=264)
@@ -78,8 +83,12 @@ class DiffusionTest(unittest.TestCase):
     def test_feedback(self) -> None:
         """The teacher sees identical noise, has no graph and runs only when enabled."""
         batch = collate_packed_batch([torch.tensor([1, 260, 261, 262, 2])])
-        for probability in (0.0, 1.0):
-            model = make_model(probability)
+        for feedback, probability, extra_pass in (
+            ("none", 1.0, False),
+            ("hidden_states", 0.0, False),
+            ("hidden_states", 1.0, True),
+        ):
+            model = make_model(probability, feedback=feedback)
             calls = []
 
             def capture(module, args, kwargs, output, calls=calls):
@@ -87,12 +96,12 @@ class DiffusionTest(unittest.TestCase):
 
             model.transformer.register_forward_hook(capture, with_kwargs=True)
             value = denoising_loss(model, batch, torch.Generator().manual_seed(42))
-            self.assertEqual(len(calls), 1 + int(probability))
+            self.assertEqual(len(calls), 2 if extra_pass else 1)
             noisy, previous_hidden_states, hidden_states = calls[-1]
             masked = noisy == 264
             self.assertTrue(masked.any())
             torch.testing.assert_close(noisy[~masked], batch.target_ids[~masked])
-            if probability:
+            if extra_pass:
                 torch.testing.assert_close(noisy, calls[0][0])
                 self.assertIs(previous_hidden_states, calls[0][2])
                 self.assertFalse(previous_hidden_states.requires_grad)
@@ -109,8 +118,12 @@ class DiffusionTest(unittest.TestCase):
 
     def test_sampling(self) -> None:
         """Start masked and carry the actual preceding hidden state between steps."""
-        for probability in (0.0, 0.5):
-            model = make_model(probability).eval()
+        for feedback, probability in (
+            ("none", 1.0),
+            ("hidden_states", 0.0),
+            ("hidden_states", 0.5),
+        ):
+            model = make_model(probability, feedback=feedback).eval()
             calls = []
 
             def capture(module, args, kwargs, output, calls=calls):
@@ -125,7 +138,7 @@ class DiffusionTest(unittest.TestCase):
                 self.assertTrue(((ids == 264).sum(1) == 6 - i).all())
                 self.assertIs(
                     previous_hidden_states,
-                    calls[i - 1][2] if probability and i else None,
+                    calls[i - 1][2] if feedback == "hidden_states" and i else None,
                 )
                 torch.testing.assert_close(ids[ids != 264], result[ids != 264])
             self.assertTrue((result < 264).all())
@@ -142,25 +155,38 @@ class DiffusionTest(unittest.TestCase):
             tok.decode([i for i in row if i != 2])
 
     def test_legacy_diffusion_checkpoint(self) -> None:
-        """Recover the denoiser and input-only mask from both older config formats."""
+        """Recover the denoiser and input-only mask from older config formats."""
         model = make_model(0.5)
-        settings = model.config.model_dump(exclude={"type"})
-        settings["diffusion"] = {
-            key: settings.pop(key)
-            for key in ("self_conditioning_probability", "sample_length")
-        }
+        shared = model.config.model_dump(
+            exclude={"type", "loopholing", "sample_length"}
+        )
+        legacy = {"sample_length": 6, "self_conditioning_probability": 0.5}
         with TemporaryDirectory() as tmp:
             run = Path(tmp)
             (run / "checkpoints").mkdir()
-            (run / "config.json").write_text(json.dumps({"model": settings}))
             save_tokenizer(UnicodeBPE(list("abcd"), []), run / "tokenizer.json")
             save_checkpoint(run / "checkpoints/best.safetensors", model, 1)
-            loaded = CheckpointManager(run).load_model()
-            self.assertEqual(loaded.config, model.config)
-            tagged = model.config.model_dump()
-            tagged["type"] = "masked_diffusion"
-            (run / "config.json").write_text(json.dumps({"model": tagged}))
-            loaded = CheckpointManager(run).load_model()
+            for settings in (
+                {"diffusion": legacy},
+                {"type": "masked_diffusion", **legacy},
+                {"type": "diffusion", **legacy},
+            ):
+                (run / "config.json").write_text(
+                    json.dumps({"model": shared | settings})
+                )
+                loaded = CheckpointManager(run).load_model()
+                self.assertEqual(loaded.config, model.config)
+            plain = dict(
+                shared,
+                type="diffusion",
+                sample_length=6,
+                self_conditioning_probability=0,
+            )
+            (run / "config.json").write_text(json.dumps({"model": plain}))
+            self.assertEqual(
+                CheckpointManager(run).model_config.loopholing,
+                LoopholingConfig(feedback="none", self_conditioning_probability=0),
+            )
         self.assertIsInstance(loaded, DiffusionModel)
         self.assertEqual(loaded.config, model.config)
         mask_id = model.transformer.mask_id
@@ -176,9 +202,7 @@ class DiffusionTest(unittest.TestCase):
             (presets / "loopholing.json").read_text()
         )
         preset["model"].update(
-            config.model.model_dump(
-                include={"type", "self_conditioning_probability", "sample_length"}
-            )
+            config.model.model_dump(include={"type", "loopholing", "sample_length"})
         )
         preset["max_training_tokens"] = 256
         with TemporaryDirectory() as tmp:
