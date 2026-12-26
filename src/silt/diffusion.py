@@ -70,15 +70,31 @@ def block_denoising_loss(
     clean = blocks.clean_blocks
     real = clean != mask_id
     t = sample_timesteps(len(clean), rng)
-    mask = real & (torch.rand(clean.shape, generator=rng) < t[:, None])
-    noisy = clean.masked_fill(mask, mask_id)
+    corrupt = torch.rand(clean.shape, generator=rng) < t[:, None]
+    # Consume identical draws so paired runs see the same t and corruption sites.
+    noise = torch.randint(model.lm_head.out_features, clean.shape, generator=rng)
+
+    timesteps = None
+    if config.noise_type == "uniform":
+        # x0 prediction also trains the decision to keep an observed token.
+        # Hide unused tail slots with independent noise, even at low t.
+        noisy = torch.where(corrupt | ~real, noise, clean)
+        times = t[:, None].expand_as(clean)
+        prefix_times = torch.zeros_like(times[blocks.has_successor])
+        timesteps = torch.cat([times, prefix_times]).flatten().to(device)
+        targets = real
+    else:
+        noisy = clean.masked_fill(corrupt, mask_id)
+        targets = real & corrupt
+
     inputs = torch.cat([noisy, clean[blocks.has_successor]]).flatten()
     states = model.compute_hidden_states(
-        inputs.to(device), packing=blocks.packing.to(device)
+        inputs.to(device), packing=blocks.packing.to(device), timesteps=timesteps
     )
-    indices = mask.flatten().nonzero().flatten().to(device)
+    indices = targets.flatten().nonzero().flatten().to(device)
     logits = model.lm_head(states.index_select(0, indices))
-    losses = F.cross_entropy(logits, clean[mask].to(device), reduction="none")
-    # Each target has probability t of contributing. Empty blocks add zero.
-    token_times = t[:, None].expand_as(clean)[mask].to(device)
-    return (losses / token_times).sum()
+    losses = F.cross_entropy(logits, clean[targets].to(device), reduction="none")
+    if config.noise_type == "masked":
+        # A block with zero masks contributes zero. Never redraw its timestep.
+        losses = losses / t[:, None].expand_as(clean)[targets].to(device)
+    return losses.sum()

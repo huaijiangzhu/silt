@@ -67,7 +67,7 @@ class BlockDiffusionConfig(ModelConfig):
 
     type: Literal["block_diffusion"] = "block_diffusion"
     tokens_per_block: PositiveInt
-    noise_type: Literal["masked"] = "masked"
+    noise_type: Literal["masked", "uniform"] = "masked"
 
     @model_validator(mode="after")
     def validate_block_width(self) -> Self:

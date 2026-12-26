@@ -28,8 +28,8 @@ to a fresh output directory.
 - `checkpoints/last.safetensors` stores the weights after the final optimizer step.
 
 Generation reads the config, tokenizer and selected weights. Keep the CLI in
-`generate.py`. The sampling loops in `inference/autoregressive.py` and
-`inference/diffusion.py` share the byte constraints
+`generate.py`. The sampling loops in `inference/autoregressive.py`,
+`inference/diffusion.py` and `inference/uniform.py` share the byte constraints
 in `inference/utf8.py`.
 
 Generation uses the best checkpoint by default. To compare it with the final
@@ -78,9 +78,19 @@ other blocks. Keep clean prefix copies outside the corruption process. Preserve
 the original EOS exactly once and never score unused tail slots. See [the
 block attention layout](models/AGENTS.md#block-diffusion).
 
-Block diffusion uses the same loss as plain masked diffusion. Fill
-unused positions with input-only masks. Reveal one random position per step.
+- `noise_type="masked"` uses the same loss as plain masked diffusion. Fill
+  unused positions with input-only masks. Reveal one random position per step.
+- `noise_type="uniform"` replaces each selected token with a uniform random
+  vocabulary ID. Independently fill unused positions with random IDs. Predict
+  the clean token at every real position, including unchanged inputs, using
+  cross-entropy. At inference, sample from the uniform prior and refine the
+  block using the posterior in [D3PM, Eq. 3](https://arxiv.org/pdf/2107.03006)
+  mixed over predicted clean tokens. Use one reverse step per block position.
+  Apply UTF-8 constraints only on the final draw.
+
 Freeze completed blocks and allow EOS at any position. Finish the current
-block before locating its first EOS in text order. Retire finished rows
-independently and report context limit truncations separately. Do not
-interpret the denoising loss as autoregressive perplexity.
+block before locating its first EOS in text order. An intermediate random EOS
+is not a stop signal. Retire finished rows independently and report context
+limit truncations separately. Compare checkpoints with the same evaluation
+inputs and generation constraints. Training losses have different meanings
+across noise types and cannot be used as comparable perplexities.
