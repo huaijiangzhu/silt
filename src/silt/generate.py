@@ -7,8 +7,8 @@ import torch
 
 from silt.checkpoint import CheckpointManager
 from silt.inference.autoregressive import generate_tokens
-from silt.inference.masked_diffusion import denoise
-from silt.models import MaskedDiffusionModel
+from silt.inference.diffusion import denoise
+from silt.models import DiffusionModel
 from silt.tokenizers import UnicodeBPE
 
 
@@ -21,7 +21,7 @@ def sample(
     tokenizer = checkpoints.tokenizer
     model = checkpoints.load_model(checkpoint)
     model.eval()
-    if isinstance(model, MaskedDiffusionModel):
+    if isinstance(model, DiffusionModel):
         tokens = denoise(model, count, temperature)
     else:
         tokens = generate_tokens(

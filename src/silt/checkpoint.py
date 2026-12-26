@@ -8,7 +8,7 @@ from pydantic import TypeAdapter
 from safetensors.torch import load_file, save_file
 
 from silt.config import ModelSettings, TrainingConfig
-from silt.models import LanguageModel, MaskedDiffusionModel, build_model
+from silt.models import DiffusionModel, LanguageModel, build_model
 from silt.tokenizers import (
     Tokenizer,
     load_tokenizer,
@@ -18,7 +18,7 @@ from silt.tokenizers import (
 
 
 def save_checkpoint(
-    path: Path, model: LanguageModel | MaskedDiffusionModel, step: int
+    path: Path, model: LanguageModel | DiffusionModel, step: int
 ) -> None:
     """Save weights and step atomically, writing tied embeddings only once."""
     state = model.state_dict()
@@ -76,7 +76,9 @@ class CheckpointManager:
             if diffusion is None:
                 model["type"] = "autoregressive"
             else:
-                model.update(type="masked_diffusion", **diffusion)
+                model.update(type="diffusion", **diffusion)
+        elif model["type"] == "masked_diffusion":
+            model["type"] = "diffusion"
         self.model_config = TypeAdapter(ModelSettings).validate_python(model)
 
     def _path(self, name: str) -> Path:
@@ -86,12 +88,12 @@ class CheckpointManager:
         return self._weights / f"{name}.safetensors"
 
     def save_model(
-        self, model: LanguageModel | MaskedDiffusionModel, *, name: str, step: int
+        self, model: LanguageModel | DiffusionModel, *, name: str, step: int
     ) -> None:
         """Replace one snapshot without touching the fitted tokenizer."""
         save_checkpoint(self._path(name), model, step)
 
-    def load_model(self, name: str = "best") -> LanguageModel | MaskedDiffusionModel:
+    def load_model(self, name: str = "best") -> LanguageModel | DiffusionModel:
         """Build the model from the saved configuration and selected weights."""
         model = build_model(self.model_config, vocab_size=self.tokenizer.vocab_size)
         model.load_checkpoint_weights(load_file(self._path(name)))

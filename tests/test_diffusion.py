@@ -13,19 +13,19 @@ import pyarrow as pa
 import torch
 
 from silt.checkpoint import CheckpointManager, save_checkpoint
-from silt.config import MaskedDiffusionConfig, TrainingConfig
+from silt.config import DiffusionConfig, TrainingConfig
 from silt.data import collate_packed_batch
 from silt.diffusion import denoising_loss, sample_masks
 from silt.generate import sample
-from silt.inference.masked_diffusion import denoise
-from silt.models import MaskedDiffusionModel
+from silt.inference.diffusion import denoise
+from silt.models import DiffusionModel
 from silt.tokenizers import UnicodeBPE, save_tokenizer
 from silt.train import loss, train
 
 
-def make_model(probability: float) -> MaskedDiffusionModel:
+def make_model(probability: float) -> DiffusionModel:
     """Build a tiny deterministic denoiser with all byte IDs available."""
-    config = MaskedDiffusionConfig(
+    config = DiffusionConfig(
         n_layer=1,
         n_head=2,
         n_embd=16,
@@ -34,7 +34,7 @@ def make_model(probability: float) -> MaskedDiffusionModel:
         self_conditioning_probability=probability,
         sample_length=6,
     )
-    return MaskedDiffusionModel(config, vocab_size=264)
+    return DiffusionModel(config, vocab_size=264)
 
 
 class DiffusionTest(unittest.TestCase):
@@ -142,7 +142,7 @@ class DiffusionTest(unittest.TestCase):
             tok.decode([i for i in row if i != 2])
 
     def test_legacy_diffusion_checkpoint(self) -> None:
-        """Recover the denoiser and input-only mask from a nested preset."""
+        """Recover the denoiser and input-only mask from both older config formats."""
         model = make_model(0.5)
         settings = model.config.model_dump(exclude={"type"})
         settings["diffusion"] = {
@@ -156,7 +156,12 @@ class DiffusionTest(unittest.TestCase):
             save_tokenizer(UnicodeBPE(list("abcd"), []), run / "tokenizer.json")
             save_checkpoint(run / "checkpoints/best.safetensors", model, 1)
             loaded = CheckpointManager(run).load_model()
-        self.assertIsInstance(loaded, MaskedDiffusionModel)
+            self.assertEqual(loaded.config, model.config)
+            tagged = model.config.model_dump()
+            tagged["type"] = "masked_diffusion"
+            (run / "config.json").write_text(json.dumps({"model": tagged}))
+            loaded = CheckpointManager(run).load_model()
+        self.assertIsInstance(loaded, DiffusionModel)
         self.assertEqual(loaded.config, model.config)
         mask_id = model.transformer.mask_id
         ids = torch.tensor([[mask_id, 260, mask_id]])

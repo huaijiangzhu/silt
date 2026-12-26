@@ -1,7 +1,7 @@
 # Transformer
 
 Keep causal prediction in `autoregressive.py` and bidirectional denoising in
-`masked_diffusion.py`. Both use the shared blocks and weight tying in
+`diffusion.py`. Both use the shared blocks and weight tying in
 `transformer.py`. Build models with the fitted tokenizer vocabulary size.
 
 ## Autoregressive model

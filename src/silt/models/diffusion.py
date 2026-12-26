@@ -4,7 +4,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from silt.config import MaskedDiffusionConfig
+from silt.config import DiffusionConfig
 from silt.data import SequencePacking
 from silt.models.transformer import BaseLanguageModel, TransformerBackbone
 
@@ -12,7 +12,7 @@ from silt.models.transformer import BaseLanguageModel, TransformerBackbone
 class DiffusionTransformer(TransformerBackbone):
     """Encode a partially masked sequence, attending in both directions."""
 
-    def __init__(self, config: MaskedDiffusionConfig, *, vocab_size: int) -> None:
+    def __init__(self, config: DiffusionConfig, *, vocab_size: int) -> None:
         """Reserve an input-only mask just beyond the tokenizer vocabulary."""
         token_embedding = nn.Embedding(vocab_size, config.n_embd)
         mask_embedding = nn.Parameter(torch.empty(config.n_embd))
@@ -38,10 +38,10 @@ class DiffusionTransformer(TransformerBackbone):
         return self._contextualize(tokens, packing)
 
 
-class MaskedDiffusionModel(BaseLanguageModel[DiffusionTransformer]):
+class DiffusionModel(BaseLanguageModel[DiffusionTransformer]):
     """Predict clean tokens from a noisy sequence."""
 
-    def __init__(self, config: MaskedDiffusionConfig, *, vocab_size: int) -> None:
+    def __init__(self, config: DiffusionConfig, *, vocab_size: int) -> None:
         """Project hidden states onto the original vocabulary, excluding the mask."""
         super().__init__(config, DiffusionTransformer(config, vocab_size=vocab_size))
         self.config = config

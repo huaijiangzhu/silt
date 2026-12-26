@@ -18,6 +18,6 @@ See [sampling](../src/silt/data/AGENTS.md) and
 `tokens_per_batch` must be at least `model.context_length`. Use target tokens
 for warmup, evaluation intervals and the training budget.
 
-Set `model.type` to `autoregressive` or `masked_diffusion`. Only masked
-diffusion takes `model.sample_length` and `model.self_conditioning_probability`.
+Set `model.type` to `autoregressive` or `diffusion`. Only diffusion
+takes `model.sample_length` and `model.self_conditioning_probability`.
 Keep shared fields in `ModelConfig` and model-specific validation in its subclasses.

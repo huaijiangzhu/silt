@@ -1,15 +1,15 @@
 """Construct the model selected by the training preset or checkpoint."""
 
-from silt.config import MaskedDiffusionConfig, ModelSettings
+from silt.config import DiffusionConfig, ModelSettings
 from silt.models.attention import FullAttention
 from silt.models.autoregressive import LanguageModel, Transformer
-from silt.models.masked_diffusion import MaskedDiffusionModel
+from silt.models.diffusion import DiffusionModel
 from silt.models.transformer import TransformerBlock
 
 __all__ = [
+    "DiffusionModel",
     "FullAttention",
     "LanguageModel",
-    "MaskedDiffusionModel",
     "Transformer",
     "TransformerBlock",
     "build_model",
@@ -18,8 +18,8 @@ __all__ = [
 
 def build_model(
     config: ModelSettings, *, vocab_size: int
-) -> LanguageModel | MaskedDiffusionModel:
+) -> LanguageModel | DiffusionModel:
     """Use the fitted tokenizer size for both input and output tables."""
-    if isinstance(config, MaskedDiffusionConfig):
-        return MaskedDiffusionModel(config, vocab_size=vocab_size)
+    if isinstance(config, DiffusionConfig):
+        return DiffusionModel(config, vocab_size=vocab_size)
     return LanguageModel(config, vocab_size=vocab_size)

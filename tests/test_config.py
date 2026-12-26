@@ -4,7 +4,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from silt.config import AutoregressiveConfig, MaskedDiffusionConfig, TrainingConfig
+from silt.config import AutoregressiveConfig, DiffusionConfig, TrainingConfig
 
 
 class ConfigTest(unittest.TestCase):
@@ -43,9 +43,9 @@ class ConfigTest(unittest.TestCase):
         model.update(sample_length=8, self_conditioning_probability=0.5)
         with self.assertRaises(ValidationError):
             TrainingConfig.model_validate(preset)
-        model["type"] = "masked_diffusion"
+        model["type"] = "diffusion"
         self.assertIsInstance(
-            TrainingConfig.model_validate(preset).model, MaskedDiffusionConfig
+            TrainingConfig.model_validate(preset).model, DiffusionConfig
         )
         model["sample_length"] = model["context_length"] + 1
         with self.assertRaises(ValidationError):

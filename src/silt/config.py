@@ -42,10 +42,10 @@ class AutoregressiveConfig(ModelConfig):
     type: Literal["autoregressive"] = "autoregressive"
 
 
-class MaskedDiffusionConfig(ModelConfig):
+class DiffusionConfig(ModelConfig):
     """Denoise masked tokens with optional hidden-state feedback."""
 
-    type: Literal["masked_diffusion"] = "masked_diffusion"
+    type: Literal["diffusion"] = "diffusion"
     self_conditioning_probability: float = Field(ge=0, le=1)
     sample_length: PositiveInt
 
@@ -58,7 +58,7 @@ class MaskedDiffusionConfig(ModelConfig):
 
 
 ModelSettings = Annotated[
-    AutoregressiveConfig | MaskedDiffusionConfig, Field(discriminator="type")
+    AutoregressiveConfig | DiffusionConfig, Field(discriminator="type")
 ]
 
 

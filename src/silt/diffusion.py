@@ -4,7 +4,7 @@ import torch
 from torch.nn import functional as F
 
 from silt.data import PackedBatch, SequencePacking
-from silt.models import MaskedDiffusionModel
+from silt.models import DiffusionModel
 
 
 def sample_masks(
@@ -30,7 +30,7 @@ def sample_masks(
 
 
 def denoising_loss(
-    model: MaskedDiffusionModel, batch: PackedBatch, rng: torch.Generator
+    model: DiffusionModel, batch: PackedBatch, rng: torch.Generator
 ) -> torch.Tensor:
     """Corrupt a CPU batch and return the masked loss sum on the model device."""
     config = model.config

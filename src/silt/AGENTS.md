@@ -29,7 +29,7 @@ to a fresh output directory.
 
 Generation reads the config, tokenizer and selected weights. Keep the CLI in
 `generate.py` and the two sampling loops in `inference/autoregressive.py` and
-`inference/masked_diffusion.py`. Both use the byte constraints in `inference/utf8.py`.
+`inference/diffusion.py`. Both use the byte constraints in `inference/utf8.py`.
  Older runs with
 the alphabet or tokenizer embedded in `config.json` and weights in the run
 root can still be loaded.

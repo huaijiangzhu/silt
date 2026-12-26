@@ -21,7 +21,7 @@ from silt.data.documents import (
     split_documents,
 )
 from silt.diffusion import denoising_loss
-from silt.models import LanguageModel, MaskedDiffusionModel, build_model
+from silt.models import DiffusionModel, LanguageModel, build_model
 from silt.tokenizers import fit_tokenizer
 
 
@@ -29,7 +29,7 @@ def loss(
     model: LanguageModel, batch: PackedBatch, reduction: str = "mean"
 ) -> torch.Tensor:
     """Compute loss on exactly the targets present in this packed batch."""
-    if isinstance(model, MaskedDiffusionModel):
+    if isinstance(model, DiffusionModel):
         raise TypeError("Next-token loss requires causal attention")
     logits = model(batch.input_ids, packing=batch.packing)
     return F.cross_entropy(logits, batch.target_ids, reduction=reduction)
@@ -37,7 +37,7 @@ def loss(
 
 @torch.no_grad()
 def evaluate(
-    model: LanguageModel | MaskedDiffusionModel,
+    model: LanguageModel | DiffusionModel,
     loaders: dict[str, DataLoader[PackedBatch]],
     device: str,
 ) -> tuple[float, dict[str, float]]:
@@ -50,7 +50,7 @@ def evaluate(
     for source, loader in loaders.items():
         subtotal, size = 0.0, 0
         for batch in loader:
-            if isinstance(model, MaskedDiffusionModel):
+            if isinstance(model, DiffusionModel):
                 subtotal += denoising_loss(model, batch, rng).item()
             else:
                 subtotal += loss(model, batch.to(device), "sum").item()
@@ -172,7 +172,7 @@ def train(args: argparse.Namespace) -> None:
         model.train()
         optimizer.zero_grad(set_to_none=True)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device == "cuda"):
-            if isinstance(model, MaskedDiffusionModel):
+            if isinstance(model, DiffusionModel):
                 objective = denoising_loss(model, batch, noise_rng) / n
             else:
                 objective = loss(model, batch.to(device))
@@ -201,7 +201,7 @@ def train(args: argparse.Namespace) -> None:
                 if device == "cuda"
                 else None,
             }
-            if isinstance(model, MaskedDiffusionModel):
+            if isinstance(model, DiffusionModel):
                 record["objective"] = "masked_denoising"
             else:
                 record["val_perplexity"] = math.exp(val)

@@ -3,14 +3,12 @@
 import torch
 
 from silt.inference.utf8 import continuation_range, mask_invalid_utf8
-from silt.models import MaskedDiffusionModel
+from silt.models import DiffusionModel
 from silt.tokenizers import SpecialToken
 
 
 @torch.inference_mode()
-def denoise(
-    model: MaskedDiffusionModel, count: int, temperature: float
-) -> torch.Tensor:
+def denoise(model: DiffusionModel, count: int, temperature: float) -> torch.Tensor:
     """Reveal one random position per row per step, carrying the last hidden state.
 
     Finish any UTF-8 byte sequence before picking another position. A lead
