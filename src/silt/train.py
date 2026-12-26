@@ -13,13 +13,14 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
 from silt.checkpoint import CheckpointManager
-from silt.config import TrainingConfig
+from silt.config import PermutationARConfig, TrainingConfig
 from silt.data import DocumentDataset, PackedBatch, create_dataloader
 from silt.data.documents import (
     keep_probabilities,
     load_source_documents,
     split_documents,
 )
+from silt.data.permutation import PredictionOrderSampler
 from silt.diffusion import denoising_loss
 from silt.models import AutoregressiveModel, DiffusionModel, LanguageModel, build_model
 from silt.tokenizers import fit_tokenizer
@@ -157,6 +158,13 @@ def train(args: argparse.Namespace) -> None:
         betas=config.betas,
     )
     noise_rng = torch.Generator().manual_seed(config.seed + 3)
+    sampler = None
+    if isinstance(config.model, PermutationARConfig) and config.model.num_orders > 1:
+        sampler = PredictionOrderSampler(
+            config.model.context_length,
+            config.model.num_orders,
+            rng=torch.Generator().manual_seed(config.seed + 4),
+        )
     best = float("inf")
     tokens_seen = 0
     next_eval = config.eval_interval_tokens
@@ -164,6 +172,8 @@ def train(args: argparse.Namespace) -> None:
     total = torch.zeros((), device=device)
     count = 0
     for step, batch in enumerate(batches, 1):
+        if sampler is not None:
+            batch = sampler.permute_batch(batch)
         n = batch.target_ids.numel()
         tokens_seen += n
         lr = learning_rate(config, tokens_seen)

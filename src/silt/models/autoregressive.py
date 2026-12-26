@@ -6,7 +6,7 @@ from typing import Self
 import torch
 from torch import nn
 
-from silt.config import AutoregressiveConfig
+from silt.config import AutoregressiveConfig, PermutationARConfig
 from silt.data import SequencePacking
 from silt.models.initialization import build_lm_head, initialize_weights
 from silt.models.transformer import Transformer
@@ -15,7 +15,9 @@ from silt.models.transformer import Transformer
 class AutoregressiveModel(nn.Module):
     """Predict the next token from each prefix."""
 
-    def __init__(self, config: AutoregressiveConfig, *, vocab_size: int) -> None:
+    def __init__(
+        self, config: AutoregressiveConfig | PermutationARConfig, *, vocab_size: int
+    ) -> None:
         """Compose the input table, causal Transformer and vocabulary projection."""
         super().__init__()
         self.config = config

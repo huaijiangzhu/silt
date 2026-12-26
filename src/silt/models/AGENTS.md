@@ -40,3 +40,10 @@ inside each sample only. The input-only mask ID follows the fitted vocabulary.
 Carry the entire previous final hidden tensor, normalized at each position,
 into the token embeddings before the next transformer pass. Preserve the
 unconditioned first step. See [Loopholing, equations 5–8](https://arxiv.org/abs/2510.19304).
+
+## Position IDs for permutation AR
+
+The same causal model handles [permuted training batches](../data/AGENTS.md#permutation-ar).
+For T predictions the original positions run from 0 through T. A reordered
+sample can include position T as an input. Reserve T + 1 learned embeddings,
+including for the one-order control. The context limit remains T.

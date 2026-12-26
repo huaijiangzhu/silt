@@ -39,7 +39,7 @@ class Transformer(nn.Module):
     def __init__(self, config: ModelConfig, *, causal: bool) -> None:
         """Construct the position table, attention stack and final layer norm."""
         super().__init__()
-        self.position_embedding = nn.Embedding(config.context_length, config.n_embd)
+        self.position_embedding = nn.Embedding(config.num_positions, config.n_embd)
         self.drop = nn.Dropout(config.dropout)
         self.blocks = nn.ModuleList(
             TransformerBlock(config, causal=causal) for _ in range(config.n_layer)

@@ -5,10 +5,16 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import lance
 import pyarrow as pa
+import torch
+from torch.nn import functional as F
 
+from silt.checkpoint import CheckpointManager
+from silt.data.documents import split_documents
+from silt.data.permutation import PredictionOrderSampler
 from silt.generate import sample
 from silt.tokenizers import load_tokenizer
 from silt.train import train
@@ -75,3 +81,57 @@ class TrainingTest(unittest.TestCase):
                 last["val_loss"], sum(last["val_loss_by_source"].values()) / 2
             )
             self.assertAlmostEqual(last["lr"], 0.0001)
+
+    def test_permutation_training(self) -> None:
+        """Shuffle training only and reproduce validation from natural prefixes."""
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "data.lance"
+            run = Path(tmp) / "run"
+            texts = [f"example number {i}" for i in range(24)]
+            lance.write_dataset(
+                pa.table({"source": ["a"] * len(texts), "text": texts}), str(path)
+            )
+            preset = json.loads(
+                (Path(__file__).resolve().parents[1] / "configs/tiny.json").read_text()
+            )
+            preset["model"].update(type="permutation_ar", num_orders=4)
+            preset.update(max_training_tokens=256, eval_interval_tokens=128)
+            config = Path(tmp) / "permutation.json"
+            config.write_text(json.dumps(preset))
+            args = argparse.Namespace(
+                config=config,
+                data=str(path),
+                version=1,
+                source=["a"],
+                out=run,
+                device="cpu",
+            )
+            with (
+                patch.object(
+                    PredictionOrderSampler,
+                    "permute_batch",
+                    autospec=True,
+                    side_effect=PredictionOrderSampler.permute_batch,
+                ) as permute,
+                redirect_stdout(io.StringIO()),
+            ):
+                train(args)
+
+            metrics = list(
+                map(json.loads, (run / "metrics.jsonl").read_text().splitlines())
+            )
+            self.assertEqual(permute.call_count, metrics[-1]["step"])
+            store = CheckpointManager(run)
+            model = store.load_model("last").eval()
+            _, val = split_documents(
+                texts,
+                validation_fraction=preset["validation_fraction"],
+                rng=torch.Generator().manual_seed(preset["seed"]),
+            )
+            (text,) = val
+            tokens = torch.tensor(store.tokenizer.encode(text))
+            with torch.no_grad():
+                logits = model(tokens[:-1][None])
+            expected = F.cross_entropy(logits[0], tokens[1:])
+            self.assertAlmostEqual(metrics[-1]["val_loss"], expected.item(), places=5)
+            self.assertEqual(len(sample(run, 2)), 2)

@@ -18,6 +18,7 @@ class ConfigTest(unittest.TestCase):
             "tiny-bf16",
             "width128",
             "mixed128",
+            "permutation_ar",
             "loopholing",
         ):
             path = Path(__file__).resolve().parents[1] / "configs" / f"{name}.json"

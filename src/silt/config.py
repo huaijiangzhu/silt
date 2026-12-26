@@ -25,6 +25,11 @@ class ModelConfig(BaseModel):
     attention_dropout: Literal[0.0] = 0.0
     context_length: PositiveInt
 
+    @property
+    def num_positions(self) -> int:
+        """Size the learned position table for a full input sequence."""
+        return self.context_length
+
     @model_validator(mode="after")
     def validate_heads(self) -> Self:
         """Require equal-width attention heads."""
@@ -37,6 +42,18 @@ class AutoregressiveConfig(ModelConfig):
     """Predict the next token using causal attention."""
 
     type: Literal["autoregressive"] = "autoregressive"
+
+
+class PermutationARConfig(ModelConfig):
+    """Train causally using a fixed set of prediction orders, including natural order."""
+
+    type: Literal["permutation_ar"] = "permutation_ar"
+    num_orders: PositiveInt = Field(strict=True)
+
+    @property
+    def num_positions(self) -> int:
+        """The final target can become an input at its original position."""
+        return self.context_length + 1
 
 
 class LoopholingConfig(BaseModel):
@@ -63,7 +80,8 @@ class DiffusionConfig(ModelConfig):
 
 
 ModelSettings = Annotated[
-    AutoregressiveConfig | DiffusionConfig, Field(discriminator="type")
+    AutoregressiveConfig | PermutationARConfig | DiffusionConfig,
+    Field(discriminator="type"),
 ]
 
 

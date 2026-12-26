@@ -39,3 +39,18 @@ vocabulary unchanged. A separate seeded generator controls document selection.
 
 When changing the sampler or collator, test that a long document contributes
 one EOS target and that no target crosses a sample boundary.
+
+## Permutation AR
+
+[Appendix 12](https://arxiv.org/pdf/2507.15857#page=18) describes the order
+augmentation. Order zero is left-to-right. For each other order i, add independent
+Gaussian noise with standard deviation i to the target indices and sort once.
+Each training sample draws a uniform index from this fixed bank. Restrict the
+chosen order to the sample length, preserving the relative order of the remaining
+indices. Short samples can have duplicate orders.
+
+Keep the first input (BOS or the shared boundary token) fixed. Reorder all
+targets including EOS, then shift them to construct the remaining inputs.
+Carry original input position IDs through the same permutation. The causal mask
+still follows the packed sequence order. No target position is supplied.
+Validation and generation always follow the original order.

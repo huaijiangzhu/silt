@@ -23,6 +23,7 @@
 !/configs/tiny-bf16.json
 !/configs/width128.json
 !/configs/mixed128.json
+!/configs/permutation_ar.json
 !/configs/loopholing.json
 !/benchmarks/
 /benchmarks/*
