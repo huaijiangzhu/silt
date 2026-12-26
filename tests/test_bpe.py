@@ -7,7 +7,7 @@ import torch
 from pydantic import ValidationError
 
 from silt.config import UnicodeBPEConfig
-from silt.generate import mask_invalid_utf8
+from silt.inference.utf8 import mask_invalid_utf8
 from silt.tokenizers import (
     SpecialToken,
     UnicodeBPE,
@@ -123,11 +123,24 @@ class UnicodeBPETest(unittest.TestCase):
         tok = UnicodeBPE.fit([text] * 3, vocab_size=320, character_coverage=1)
         self.assertEqual(
             [tok.decode([i]) for i in tok.encode(text)[1:-1]],
-            ["我", " ", " Bu\u0308cher", " ", "你", "\t", "OK", " ", "12", "!", " ", "1️⃣"],
+            [
+                "我",
+                " ",
+                " Bu\u0308cher",
+                " ",
+                "你",
+                "\t",
+                "OK",
+                " ",
+                "12",
+                "!",
+                " ",
+                "1️⃣",
+            ],
         )
 
-    def test_legacy_merges(self) -> None:
-        """Existing checkpoints can still replay merges across classes."""
+    def test_replay_merge_order(self) -> None:
+        """Encoding follows the supplied merges without rerunning fitting rules."""
         start = ALPHABET_START
         tok = UnicodeBPE(["A", "醇"], [(start, start + 1)])
         self.assertEqual(tok.encode("A醇"), [1, start + 2, 2])
@@ -139,9 +152,7 @@ class UnicodeBPETest(unittest.TestCase):
         ids = tok.encode(docs[0])
         self.assertEqual(ids[0], SpecialToken.BOS)
         self.assertEqual(ids[-1], SpecialToken.EOS)
-        self.assertEqual(
-            [tok.decode([i]) for i in ids[1:-1]], ["aa", "😂", "😂", "bb"]
-        )
+        self.assertEqual([tok.decode([i]) for i in ids[1:-1]], ["aa", "😂", "😂", "bb"])
         self.assertEqual(tok.encode("bbaa")[1:-1], [ids[-2], ids[1]])
 
     def test_byte_boundaries(self) -> None:

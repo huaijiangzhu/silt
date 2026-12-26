@@ -13,37 +13,47 @@ from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
 from silt.checkpoint import CheckpointManager
-from silt.config import LanguageModelConfig, TrainingConfig
+from silt.config import TrainingConfig
 from silt.data import DocumentDataset, PackedBatch, create_dataloader
 from silt.data.documents import (
     keep_probabilities,
     load_source_documents,
     split_documents,
 )
-from silt.models import LanguageModel
+from silt.diffusion import denoising_loss
+from silt.models import AutoregressiveModel, DiffusionModel, LanguageModel, build_model
 from silt.tokenizers import fit_tokenizer
 
 
 def loss(
-    model: LanguageModel, batch: PackedBatch, reduction: str = "mean"
+    model: AutoregressiveModel, batch: PackedBatch, reduction: str = "mean"
 ) -> torch.Tensor:
     """Compute loss on exactly the targets present in this packed batch."""
+    if isinstance(model, DiffusionModel):
+        raise TypeError("Next-token loss requires causal attention")
     logits = model(batch.input_ids, packing=batch.packing)
     return F.cross_entropy(logits, batch.target_ids, reduction=reduction)
 
 
 @torch.no_grad()
 def evaluate(
-    model: LanguageModel, loaders: dict[str, DataLoader[PackedBatch]], device: str
+    model: LanguageModel,
+    loaders: dict[str, DataLoader[PackedBatch]],
+    device: str,
 ) -> tuple[float, dict[str, float]]:
     """Weight the combined validation loss by token count across sources."""
     model.eval()
+    # Keep validation masks and feedback draws fixed across checkpoints.
+    rng = torch.Generator().manual_seed(0)
     total, count = 0.0, 0
     by_source = {}
     for source, loader in loaders.items():
         subtotal, size = 0.0, 0
         for batch in loader:
-            subtotal += loss(model, batch.to(device), "sum").item()
+            if isinstance(model, DiffusionModel):
+                subtotal += denoising_loss(model, batch, rng).item()
+            else:
+                subtotal += loss(model, batch.to(device), "sum").item()
             size += batch.target_ids.numel()
         by_source[source] = subtotal / size
         total += subtotal
@@ -118,10 +128,7 @@ def train(args: argparse.Namespace) -> None:
         shuffle_rng=torch.Generator().manual_seed(config.seed + 1),
         sampling_rng=torch.Generator().manual_seed(config.seed + 2),
     )
-    model_config = LanguageModelConfig(
-        **config.model.model_dump(), vocab_size=tokenizer.vocab_size
-    )
-    model = LanguageModel(model_config).to(device)
+    model = build_model(config.model, vocab_size=tokenizer.vocab_size).to(device)
     params = sum(p.numel() for p in model.parameters())
     checkpoints = CheckpointManager.create(
         args.out,
@@ -149,6 +156,7 @@ def train(args: argparse.Namespace) -> None:
         lr=config.learning_rate,
         betas=config.betas,
     )
+    noise_rng = torch.Generator().manual_seed(config.seed + 3)
     best = float("inf")
     tokens_seen = 0
     next_eval = config.eval_interval_tokens
@@ -156,7 +164,6 @@ def train(args: argparse.Namespace) -> None:
     total = torch.zeros((), device=device)
     count = 0
     for step, batch in enumerate(batches, 1):
-        batch = batch.to(device)
         n = batch.target_ids.numel()
         tokens_seen += n
         lr = learning_rate(config, tokens_seen)
@@ -165,7 +172,10 @@ def train(args: argparse.Namespace) -> None:
         model.train()
         optimizer.zero_grad(set_to_none=True)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device == "cuda"):
-            objective = loss(model, batch)
+            if isinstance(model, DiffusionModel):
+                objective = denoising_loss(model, batch, noise_rng) / n
+            else:
+                objective = loss(model, batch.to(device))
         objective.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), config.max_grad_norm)
         optimizer.step()
@@ -184,7 +194,6 @@ def train(args: argparse.Namespace) -> None:
                 "tokens_per_second": count / elapsed,
                 "train_loss": train_loss,
                 "val_loss": val,
-                "val_perplexity": math.exp(val),
                 "val_loss_by_source": by_source,
                 "lr": lr,
                 "seconds": time.monotonic() - start,
@@ -192,6 +201,10 @@ def train(args: argparse.Namespace) -> None:
                 if device == "cuda"
                 else None,
             }
+            if isinstance(model, DiffusionModel):
+                record["objective"] = "masked_denoising"
+            else:
+                record["val_perplexity"] = math.exp(val)
             checkpoints.log_metrics(record)
             if val < best:
                 checkpoints.save_model(model, name="best", step=step)

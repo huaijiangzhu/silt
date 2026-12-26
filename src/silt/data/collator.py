@@ -13,6 +13,12 @@ class SequencePacking:
     cu_seqlens: torch.Tensor
     max_seqlen: int
 
+    def to(self, device: str | torch.device) -> "SequencePacking":
+        """Move position and offset tensors together."""
+        return SequencePacking(
+            self.position_ids.to(device), self.cu_seqlens.to(device), self.max_seqlen
+        )
+
 
 @dataclass(frozen=True)
 class PackedBatch:
@@ -27,11 +33,7 @@ class PackedBatch:
         return PackedBatch(
             self.input_ids.to(device),
             self.target_ids.to(device),
-            SequencePacking(
-                self.packing.position_ids.to(device),
-                self.packing.cu_seqlens.to(device),
-                self.packing.max_seqlen,
-            ),
+            self.packing.to(device),
         )
 
 

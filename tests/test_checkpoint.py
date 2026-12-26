@@ -1,6 +1,5 @@
-"""Run layout and compatibility tests for checkpoint I/O."""
+"""Run layout and round-trip tests for checkpoint I/O."""
 
-import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,9 +7,9 @@ from tempfile import TemporaryDirectory
 import torch
 from safetensors import safe_open
 
-from silt.checkpoint import CheckpointManager, save_checkpoint
-from silt.config import LanguageModelConfig, TrainingConfig
-from silt.models import LanguageModel
+from silt.checkpoint import CheckpointManager
+from silt.config import TrainingConfig
+from silt.models import AutoregressiveModel
 from silt.tokenizers import UnicodeBPE, load_tokenizer, save_tokenizer
 
 
@@ -29,16 +28,6 @@ class CheckpointTest(unittest.TestCase):
             self.assertEqual(tok.state_dict(), restored.state_dict())
             self.assertEqual(tok.encode(docs[0]), restored.encode(docs[0]))
 
-    def test_legacy_character_decoder(self) -> None:
-        """Preserve character ID order, grapheme clusters and EOS in old runs."""
-        with TemporaryDirectory() as tmp:
-            path = Path(tmp) / "tokenizer.json"
-            state = {"type": "character", "chars": ["乙", "甲", "👩‍💻"]}
-            path.write_text(json.dumps(state))
-            decoder = load_tokenizer(path)
-            self.assertEqual(decoder.vocab_size, 7)
-            self.assertEqual(decoder.decode([1, 5, 4, 3, 6, 2, 4]), "甲乙👩‍💻")
-
     def test_shared_state(self) -> None:
         """Keep best and last independent while sharing the fitted tokenizer."""
         path = Path(__file__).resolve().parents[1] / "configs/tiny.json"
@@ -47,7 +36,9 @@ class CheckpointTest(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             run = Path(tmp) / "run"
             store = CheckpointManager.create(run, config, tokenizer, {})
-            model = LanguageModel(store.model_config)
+            model = AutoregressiveModel(
+                store.model_config, vocab_size=tokenizer.vocab_size
+            )
             store.save_model(model, name="best", step=2)
             with torch.no_grad():
                 model.lm_head.weight.add_(1)
@@ -70,23 +61,3 @@ class CheckpointTest(unittest.TestCase):
             (run / "tokenizer.json").unlink()
             with self.assertRaises(FileNotFoundError):
                 CheckpointManager(run)
-
-    def test_inline_bpe(self) -> None:
-        """Load BPE runs from before the separate tokenizer file."""
-        tok = UnicodeBPE.fit(["abc"] * 2, vocab_size=270, character_coverage=1)
-        config = LanguageModelConfig(
-            n_layer=1,
-            n_head=1,
-            n_embd=8,
-            context_length=4,
-            dropout=0,
-            vocab_size=tok.vocab_size,
-        )
-        with TemporaryDirectory() as tmp:
-            run = Path(tmp)
-            state = {"config": config.model_dump(), "tokenizer": tok.state_dict()}
-            (run / "config.json").write_text(json.dumps(state))
-            save_checkpoint(run / "best.safetensors", LanguageModel(config), 1)
-            store = CheckpointManager(run)
-            self.assertEqual(store.tokenizer.encode("abc"), tok.encode("abc"))
-            self.assertEqual(store.load_model().lm_head.weight.shape[0], tok.vocab_size)

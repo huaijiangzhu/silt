@@ -1,14 +1,21 @@
 # Transformer
 
-Keep the three call sites consistent when changing the model.
+Keep causal prediction in `autoregressive.py` and bidirectional denoising in
+`diffusion.py`. `AutoregressiveModel` and `DiffusionModel` each own the token embedding,
+a `Transformer` and the LM head. Use `LanguageModel` for type annotations that
+accept either model. Build models with the fitted tokenizer vocabulary size.
+The shared Transformer consumes embeddings in [B, S, D] or [T, D] layout.
+Keep noise and feedback in `DiffusionModel.compute_hidden_states`.
+
+## Autoregressive model
 
 The training loop calls `model(batch.input_ids, packing=batch.packing)` and
 keeps targets in the loss function. The padded benchmark passes a 2D token
 tensor to `model(input_ids)`. Generation calls `model.next_token_logits(input_ids)`
 to project just the final position of each row. `Transformer` returns contextual
-hidden states. `LanguageModel.lm_head` projects them to vocabulary logits.
-New checkpoints place the backbone under `transformer.`.
-The generator also reads older checkpoints with unprefixed keys.
+hidden states. `AutoregressiveModel.lm_head` projects them to vocabulary logits.
+Save token and noise embeddings at the model root.
+Position embeddings, blocks and final normalization stay under `transformer.`.
 
 Generation uses batched causal SDPA on equal-length prefixes. CPU and MPS
 training use FP32 with separate SDPA calls per segment. Keep attention
@@ -17,7 +24,7 @@ and MLP dropout remain configurable.
 
 ## Weight tying
 
-`model.tie_word_embeddings` defaults to `true`, including for older runs.
+`model.tie_word_embeddings` defaults to `true`.
 The bias-free LM head shares the token embedding parameter. Safetensors
 stores that matrix once. For an ablation, copy the preset, set only
 `model.tie_word_embeddings` to `false` and use a fresh output directory. This adds
@@ -25,3 +32,11 @@ stores that matrix once. For an ablation, copy the preset, set only
 of 0.02.
 
 After attention changes, follow the [parity checks](../../../benchmarks/AGENTS.md).
+
+## Masked diffusion
+
+For [masked diffusion](../AGENTS.md#masked-diffusion), attend bidirectionally
+inside each sample only. The input-only mask ID follows the fitted vocabulary.
+Carry the entire previous final hidden tensor, normalized at each position,
+into the token embeddings before the next transformer pass. Preserve the
+unconditioned first step. See [Loopholing, equations 5–8](https://arxiv.org/abs/2510.19304).

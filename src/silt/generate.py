@@ -1,4 +1,4 @@
-"""Generate from BOS, with no access to training documents."""
+"""Generate from BOS or a masked canvas without reading training data."""
 
 import argparse
 from pathlib import Path
@@ -6,51 +6,9 @@ from pathlib import Path
 import torch
 
 from silt.checkpoint import CheckpointManager
-from silt.tokenizers import SpecialToken, UnicodeBPE
-from silt.tokenizers.unicode_bpe import BYTE_START
-
-
-def _continuation_range(tail: list[int]) -> tuple[int, int] | None:
-    """Return the legal next byte range for an incomplete UTF-8 scalar."""
-    for distance, token in enumerate(reversed(tail), 1):
-        lead = token - BYTE_START
-        if 0x80 <= lead < 0xC0:
-            continue
-        if not 0xC2 <= lead <= 0xF4:
-            return None
-        length = 2 if lead < 0xE0 else 3 if lead < 0xF0 else 4
-        if distance >= length:
-            return None
-        # The second byte rules out overlong sequences, surrogates and
-        # scalars above U+10FFFF. Later bytes use the entire continuation range.
-        if distance == 1:
-            if lead == 0xE0:
-                return 0xA0, 0xC0
-            if lead == 0xED:
-                return 0x80, 0xA0
-            if lead == 0xF0:
-                return 0x90, 0xC0
-            if lead == 0xF4:
-                return 0x80, 0x90
-        return 0x80, 0xC0
-    return None
-
-
-def mask_invalid_utf8(
-    logits: torch.Tensor, input_ids: torch.Tensor, remaining: int
-) -> None:
-    """Allow only complete UTF-8 characters within the generation budget."""
-    # At most three bytes can be pending at a token boundary.
-    for row, tail in zip(logits, input_ids[:, -3:].tolist(), strict=True):
-        continuation = _continuation_range(tail)
-        if continuation is not None:
-            low, high = continuation
-            row[: BYTE_START + low] = -torch.inf
-            row[BYTE_START + high :] = -torch.inf
-        else:
-            row[BYTE_START + 0x80 : BYTE_START + 0xC2] = -torch.inf
-            limit = {1: 0xC2, 2: 0xE0, 3: 0xF0}.get(remaining, 0xF5)
-            row[BYTE_START + limit : BYTE_START + 256] = -torch.inf
+from silt.inference.autoregressive import generate_tokens
+from silt.inference.diffusion import denoise
+from silt.models import DiffusionModel
 
 
 @torch.inference_mode()
@@ -62,18 +20,11 @@ def sample(
     tokenizer = checkpoints.tokenizer
     model = checkpoints.load_model(checkpoint)
     model.eval()
-    x = torch.full((count, 1), SpecialToken.BOS, dtype=torch.long)
-    for remaining in range(checkpoints.model_config.context_length, 0, -1):
-        logits = model.next_token_logits(x) / temperature
-        logits[:, [SpecialToken.PAD, SpecialToken.BOS, SpecialToken.UNK]] = -torch.inf
-        if isinstance(tokenizer, UnicodeBPE):
-            mask_invalid_utf8(logits, x, remaining)
-        nxt = torch.multinomial(logits.softmax(-1), 1)
-        nxt[x[:, -1:] == SpecialToken.EOS] = SpecialToken.EOS
-        x = torch.cat((x, nxt), dim=1)
-        if (nxt == SpecialToken.EOS).all():
-            break
-    return [tokenizer.decode(row) for row in x.tolist()]
+    if isinstance(model, DiffusionModel):
+        tokens = denoise(model, count, temperature)
+    else:
+        tokens = generate_tokens(model, count, temperature)
+    return [tokenizer.decode(row) for row in tokens.tolist()]
 
 
 def main() -> None:
