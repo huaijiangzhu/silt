@@ -16,13 +16,13 @@ def denoise(model: DiffusionModel, count: int, temperature: float) -> torch.Tens
     """
     config = model.config
     length = config.sample_length
-    mask_id = model.transformer.mask_id
+    mask_id = model.mask_id
     canvas = torch.full((count, length), mask_id, dtype=torch.long)
     priority = torch.rand(count, length)
     rows = torch.arange(count)
     previous_hidden_states = None
     for _ in range(length):
-        hidden_states = model.transformer(
+        hidden_states = model.compute_hidden_states(
             canvas, previous_hidden_states=previous_hidden_states
         )
         if config.loopholing.feedback == "hidden_states":

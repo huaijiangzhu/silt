@@ -3,7 +3,6 @@
 from typing import Annotated, Literal, Self
 
 from pydantic import (
-    AliasChoices,
     BaseModel,
     ConfigDict,
     Field,
@@ -24,9 +23,7 @@ class ModelConfig(BaseModel):
     dropout: float = Field(ge=0, lt=1)
     tie_word_embeddings: StrictBool = True
     attention_dropout: Literal[0.0] = 0.0
-    context_length: PositiveInt = Field(
-        validation_alias=AliasChoices("context_length", "block_size")
-    )
+    context_length: PositiveInt
 
     @model_validator(mode="after")
     def validate_heads(self) -> Self:

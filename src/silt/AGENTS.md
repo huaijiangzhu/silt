@@ -13,7 +13,7 @@ cross an interval and at the end. Training stops after the first complete
 batch that reaches or exceeds the threshold. The learning rate schedule stops
 at the threshold and metrics record the actual number of targets processed.
 Split documents before sampling. Fit BPE on the training split. New presets
-require explicit Unicode BPE settings. Legacy character runs support generation only.
+require explicit Unicode BPE settings.
 
 ## Run artifacts
 
@@ -30,17 +30,13 @@ to a fresh output directory.
 Generation reads the config, tokenizer and selected weights. Keep the CLI in
 `generate.py` and the two sampling loops in `inference/autoregressive.py` and
 `inference/diffusion.py`. Both use the byte constraints in `inference/utf8.py`.
- Older runs with
-the alphabet or tokenizer embedded in `config.json` and weights in the run
-root can still be loaded.
 
 Generation uses the best checkpoint by default. To compare it with the final
 weights, run the same generation command twice with `--seed 42` and the same
-sample count, adding `--checkpoint last` on the second run. Older runs may
-only contain the best checkpoint. Keep these files and generated samples private.
+sample count, adding `--checkpoint last` on the second run. Keep these files and generated samples private.
 
-When changing checkpoint formats, test both the new round trip and legacy
-loading. Run `uv run --locked python -m unittest discover -s tests` from the
+When changing checkpoint formats, test saving, reloading and generation.
+Run `uv run --locked python -m unittest discover -s tests` from the
 project root.
 
 ## Masked diffusion

@@ -1,8 +1,7 @@
 """Build and restore the tokenizers shared by training and generation."""
 
 import json
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from collections.abc import Sequence
 from pathlib import Path
 
 from silt.config import UnicodeBPEConfig
@@ -37,37 +36,13 @@ def save_tokenizer(tokenizer: Tokenizer, path: Path) -> None:
     )
 
 
-@dataclass(frozen=True)
-class _LegacyAlphabet:
-    """Decode old checkpoint IDs for generation without fitting a character model."""
-
-    chars: list[str]
-
-    @property
-    def vocab_size(self) -> int:
-        """Include reserved IDs in the checkpoint vocabulary size."""
-        return len(SpecialToken) + len(self.chars)
-
-    def decode(self, ids: Iterable[int]) -> str:
-        """Read saved characters in order until EOS."""
-        text = []
-        for token in ids:
-            if token == SpecialToken.EOS:
-                break
-            if token >= len(SpecialToken):
-                text.append(self.chars[token - len(SpecialToken)])
-        return "".join(text)
-
-
-def load_tokenizer(path: Path) -> UnicodeBPE | _LegacyAlphabet:
+def load_tokenizer(path: Path) -> UnicodeBPE:
     """Read a fitted tokenizer independently of the training run."""
     return tokenizer_from_state(json.loads(path.read_text(encoding="utf-8")))
 
 
-def tokenizer_from_state(state: dict) -> UnicodeBPE | _LegacyAlphabet:
+def tokenizer_from_state(state: dict) -> UnicodeBPE:
     """Construct a tokenizer from its own serialized state."""
-    if state["type"] == "character":
-        return _LegacyAlphabet(state["chars"])
     if state["type"] == "unicode_bpe":
         return UnicodeBPE(state["alphabet"], state["merges"])
     raise ValueError("Unknown tokenizer type")

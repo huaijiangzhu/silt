@@ -176,7 +176,7 @@ class UnicodeBPE:
         }
 
     def encode(self, text: str) -> list[int]:
-        """Replay saved merges, including cross-class pairs in older vocabularies."""
+        """Encode graphemes by replaying the learned merge order."""
         ids = [int(SpecialToken.BOS)]
         for run in _segments(text, self._ids):
             while len(run) > 1:

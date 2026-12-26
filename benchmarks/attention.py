@@ -10,12 +10,12 @@ from torch.nn.utils.rnn import pad_sequence
 
 from silt.config import AutoregressiveConfig
 from silt.data import SequencePacking, collate_packed_batch
-from silt.models import LanguageModel
+from silt.models import AutoregressiveModel
 from silt.tokenizers import SpecialToken
 
 
 def run_step(
-    model: LanguageModel,
+    model: AutoregressiveModel,
     inputs: torch.Tensor,
     targets: torch.Tensor,
     packing: SequencePacking | None = None,
@@ -31,7 +31,9 @@ def run_step(
     return logits.detach()
 
 
-def check_parity(model: LanguageModel, samples: list[torch.Tensor]) -> dict[str, float]:
+def check_parity(
+    model: AutoregressiveModel, samples: list[torch.Tensor]
+) -> dict[str, float]:
     """Check valid logits and every parameter gradient with dropout disabled."""
     device = next(model.parameters()).device
     batch = collate_packed_batch(samples).to(str(device))
@@ -65,7 +67,7 @@ def benchmark(device: str, iterations: int) -> None:
         n_layer=4, n_head=4, n_embd=128, context_length=256, dropout=0
     )
     vocab_size = 4096
-    model = LanguageModel(config, vocab_size=vocab_size).to(device)
+    model = AutoregressiveModel(config, vocab_size=vocab_size).to(device)
     lengths = torch.randint(16, 33, (84,)).tolist()
     samples = [torch.randint(1, vocab_size, (n + 1,)) for n in lengths]
     print(json.dumps(check_parity(model, samples)))

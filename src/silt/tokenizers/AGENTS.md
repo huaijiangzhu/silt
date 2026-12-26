@@ -34,13 +34,9 @@ Learn pairs within runs of Han, Latin, decimal digits or punctuation. A Latin
 run can include one leading ASCII space. Keep other whitespace, emoji,
 fallback bytes and special tokens separate. Never learn pairs across documents.
 
-Apply these boundaries only during fitting. Encoding replays the saved merges
-so existing checkpoints can still use tokens that cross these boundaries.
-
-Generation restores the alphabet and ordered merges from the run. It masks
-invalid byte sequences and leaves room to finish each UTF-8 scalar. Old character
-checkpoints retain a decode-only alphabet for generation. New training runs
-require an explicit Unicode BPE configuration.
+Apply these boundaries during fitting. Encoding replays the saved merge order.
+Generation loads Unicode BPE from `tokenizer.json`, masks invalid byte sequences
+and leaves room to finish each UTF-8 scalar.
 
 Token counts change with tokenization. Compare runs on the same held-out
 documents using a common denominator such as bits per UTF-8 byte. Token-level

@@ -37,7 +37,7 @@ def denoising_loss(
     # target_ids already contains the complete, non-overlapping text and EOS.
     mask, weights = sample_masks(batch.packing, rng)
     device = model.lm_head.weight.device
-    noisy = batch.target_ids.masked_fill(mask, model.transformer.mask_id).to(device)
+    noisy = batch.target_ids.masked_fill(mask, model.mask_id).to(device)
     targets = batch.target_ids.masked_fill(~mask, -100).to(device)
     packing = batch.packing.to(device)
     previous_hidden_states = None
@@ -48,8 +48,8 @@ def denoising_loss(
         and draw < loopholing.self_conditioning_probability
     ):
         with torch.no_grad():
-            previous_hidden_states = model.transformer(noisy, packing=packing)
-    hidden_states = model.transformer(
+            previous_hidden_states = model.compute_hidden_states(noisy, packing=packing)
+    hidden_states = model.compute_hidden_states(
         noisy, packing=packing, previous_hidden_states=previous_hidden_states
     )
     logits = model.lm_head(hidden_states)

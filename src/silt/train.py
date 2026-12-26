@@ -21,12 +21,12 @@ from silt.data.documents import (
     split_documents,
 )
 from silt.diffusion import denoising_loss
-from silt.models import DiffusionModel, LanguageModel, build_model
+from silt.models import AutoregressiveModel, DiffusionModel, LanguageModel, build_model
 from silt.tokenizers import fit_tokenizer
 
 
 def loss(
-    model: LanguageModel, batch: PackedBatch, reduction: str = "mean"
+    model: AutoregressiveModel, batch: PackedBatch, reduction: str = "mean"
 ) -> torch.Tensor:
     """Compute loss on exactly the targets present in this packed batch."""
     if isinstance(model, DiffusionModel):
@@ -37,7 +37,7 @@ def loss(
 
 @torch.no_grad()
 def evaluate(
-    model: LanguageModel | DiffusionModel,
+    model: LanguageModel,
     loaders: dict[str, DataLoader[PackedBatch]],
     device: str,
 ) -> tuple[float, dict[str, float]]:

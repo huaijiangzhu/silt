@@ -13,14 +13,14 @@ import lance
 import pyarrow as pa
 import torch
 
-from silt.checkpoint import CheckpointManager, save_checkpoint
+from silt.checkpoint import load_checkpoint, save_checkpoint
 from silt.config import DiffusionConfig, LoopholingConfig, TrainingConfig
 from silt.data import collate_packed_batch
 from silt.diffusion import denoising_loss, sample_masks
 from silt.generate import sample
 from silt.inference.diffusion import denoise
 from silt.models import DiffusionModel
-from silt.tokenizers import UnicodeBPE, save_tokenizer
+from silt.tokenizers import UnicodeBPE
 from silt.train import loss, train
 
 
@@ -70,7 +70,7 @@ class DiffusionTest(unittest.TestCase):
     def test_packed_attention_gradients(self) -> None:
         """Match bidirectional gradients against independent unpadded sequences."""
         model = make_model(0.5).double()
-        mask_id = model.transformer.mask_id
+        mask_id = model.mask_id
         samples = [torch.tensor([1, mask_id, 261, 2]), torch.tensor([1, mask_id, 2])]
         batch = collate_packed_batch(samples)
         packed = model(batch.target_ids, packing=batch.packing)
@@ -91,31 +91,44 @@ class DiffusionTest(unittest.TestCase):
             model = make_model(probability, feedback=feedback)
             calls = []
 
-            def capture(module, args, kwargs, output, calls=calls):
-                calls.append((args[0], kwargs.get("previous_hidden_states"), output))
+            def capture(module, args, output, calls=calls):
+                calls.append((args[0], output))
 
-            model.transformer.register_forward_hook(capture, with_kwargs=True)
-            value = denoising_loss(model, batch, torch.Generator().manual_seed(42))
+            model.transformer.register_forward_hook(capture)
+            seed = 42
+            value = denoising_loss(model, batch, torch.Generator().manual_seed(seed))
             self.assertEqual(len(calls), 2 if extra_pass else 1)
-            noisy, previous_hidden_states, hidden_states = calls[-1]
-            masked = noisy == 264
-            self.assertTrue(masked.any())
-            torch.testing.assert_close(noisy[~masked], batch.target_ids[~masked])
-            if extra_pass:
-                torch.testing.assert_close(noisy, calls[0][0])
-                self.assertIs(previous_hidden_states, calls[0][2])
-                self.assertFalse(previous_hidden_states.requires_grad)
-            else:
-                self.assertIsNone(previous_hidden_states)
-            expected = torch.nn.functional.cross_entropy(
-                model.lm_head(hidden_states[masked]), batch.target_ids[masked]
+            masked, weights = sample_masks(
+                batch.packing, torch.Generator().manual_seed(seed)
             )
-            torch.testing.assert_close(value, expected * len(noisy))
+            self.assertTrue(masked.any())
+            inputs = calls[0][0]
+            torch.testing.assert_close(
+                inputs[masked], model.mask_embedding.expand_as(inputs[masked])
+            )
+            torch.testing.assert_close(
+                inputs[~masked], model.token_embedding(batch.target_ids[~masked])
+            )
+            if extra_pass:
+                previous_hidden_states = calls[0][1]
+                self.assertFalse(previous_hidden_states.requires_grad)
+                feedback_embeddings = torch.nn.functional.layer_norm(
+                    previous_hidden_states, (model.config.n_embd,)
+                )
+                torch.testing.assert_close(calls[1][0], inputs + feedback_embeddings)
+            hidden_states = calls[-1][1]
+            expected = torch.nn.functional.cross_entropy(
+                model.lm_head(hidden_states[masked]),
+                batch.target_ids[masked],
+                reduction="none",
+            )
+            torch.testing.assert_close(value, (expected * weights[masked]).sum())
             value.backward()
-            grad = model.transformer.mask_embedding.grad
+            grad = model.mask_embedding.grad
             self.assertTrue(torch.isfinite(grad).all())
             self.assertGreater(grad.norm(), 0)
 
+    @torch.no_grad()
     def test_sampling(self) -> None:
         """Start masked and carry the actual preceding hidden state between steps."""
         for feedback, probability in (
@@ -126,21 +139,23 @@ class DiffusionTest(unittest.TestCase):
             model = make_model(probability, feedback=feedback).eval()
             calls = []
 
-            def capture(module, args, kwargs, output, calls=calls):
-                calls.append(
-                    (args[0].clone(), kwargs["previous_hidden_states"], output)
-                )
+            def capture(module, args, output, calls=calls):
+                calls.append((args[0], output))
 
-            model.transformer.register_forward_hook(capture, with_kwargs=True)
+            model.transformer.register_forward_hook(capture)
             result = denoise(model, 8, 1.0)
             self.assertEqual(len(calls), 6)
-            for i, (ids, previous_hidden_states, _) in enumerate(calls):
-                self.assertTrue(((ids == 264).sum(1) == 6 - i).all())
-                self.assertIs(
-                    previous_hidden_states,
-                    calls[i - 1][2] if feedback == "hidden_states" and i else None,
+            final_embeddings = model.token_embedding(result)
+            for i, (inputs, _) in enumerate(calls):
+                if feedback == "hidden_states" and i:
+                    inputs = inputs - torch.nn.functional.layer_norm(
+                        calls[i - 1][1], (model.config.n_embd,)
+                    )
+                masked = torch.isclose(inputs, model.mask_embedding, atol=1e-6).all(
+                    dim=-1
                 )
-                torch.testing.assert_close(ids[ids != 264], result[ids != 264])
+                self.assertTrue((masked.sum(1) == 6 - i).all())
+                torch.testing.assert_close(inputs[~masked], final_embeddings[~masked])
             self.assertTrue((result < 264).all())
 
     def test_byte_sampling(self) -> None:
@@ -154,45 +169,23 @@ class DiffusionTest(unittest.TestCase):
             # Check the entire canvas even when an earlier EOS stops decoding.
             tok.decode([i for i in row if i != 2])
 
-    def test_legacy_diffusion_checkpoint(self) -> None:
-        """Recover the denoiser and input-only mask from older config formats."""
-        model = make_model(0.5)
-        shared = model.config.model_dump(
-            exclude={"type", "loopholing", "sample_length"}
-        )
-        legacy = {"sample_length": 6, "self_conditioning_probability": 0.5}
-        with TemporaryDirectory() as tmp:
-            run = Path(tmp)
-            (run / "checkpoints").mkdir()
-            save_tokenizer(UnicodeBPE(list("abcd"), []), run / "tokenizer.json")
-            save_checkpoint(run / "checkpoints/best.safetensors", model, 1)
-            for settings in (
-                {"diffusion": legacy},
-                {"type": "masked_diffusion", **legacy},
-                {"type": "diffusion", **legacy},
-            ):
-                (run / "config.json").write_text(
-                    json.dumps({"model": shared | settings})
-                )
-                loaded = CheckpointManager(run).load_model()
-                self.assertEqual(loaded.config, model.config)
-            plain = dict(
-                shared,
-                type="diffusion",
-                sample_length=6,
-                self_conditioning_probability=0,
+    def test_checkpoint_and_weight_tying(self) -> None:
+        """Reload the input-only mask and keep shared weights across conversions."""
+        ids = torch.tensor([[264, 260, 264]])
+        for tied in (True, False):
+            config = make_model(0.5).config.model_copy(
+                update={"tie_word_embeddings": tied}
             )
-            (run / "config.json").write_text(json.dumps({"model": plain}))
-            self.assertEqual(
-                CheckpointManager(run).model_config.loopholing,
-                LoopholingConfig(feedback="none", self_conditioning_probability=0),
-            )
-        self.assertIsInstance(loaded, DiffusionModel)
-        self.assertEqual(loaded.config, model.config)
-        mask_id = model.transformer.mask_id
-        ids = torch.tensor([[mask_id, 260, mask_id]])
-        self.assertEqual(loaded(ids).shape[-1], mask_id)
-        torch.testing.assert_close(loaded(ids), model(ids))
+            model = DiffusionModel(config, vocab_size=264)
+            with TemporaryDirectory() as tmp:
+                path = Path(tmp) / "model.safetensors"
+                save_checkpoint(path, model, 1)
+                clone = DiffusionModel(config, vocab_size=264)
+                load_checkpoint(path, clone)
+            self.assertEqual(clone(ids).shape[-1], 264)
+            torch.testing.assert_close(clone(ids), model(ids))
+            clone.to("meta")
+            self.assertIs(clone.lm_head.weight is clone.token_embedding.weight, tied)
 
     def test_training_and_reload(self) -> None:
         """Fit and generate from both snapshots without reporting AR perplexity."""
