@@ -11,14 +11,18 @@ The supplied JSON presets use this tokenizer setting.
   "tokenizer": {
     "type": "unicode_bpe",
     "vocab_size": 4096,
-    "character_coverage": 0.99
+    "character_coverage": 0.99,
+    "preserve_emoji": true
   }
 }
 ```
 
 Silt counts Unicode grapheme clusters in training documents and keeps the most
-frequent ones until they cover 99% of occurrences. A retained emoji sequence
-occupies one token. Rare or unseen clusters use their exact UTF-8 bytes. Text
+frequent ones until they cover 99% of occurrences. With `preserve_emoji` enabled,
+append every remaining training emoji grapheme to the alphabet before learning
+merges. This keeps the original alphabet IDs and spends merge slots on emoji.
+Omitting the flag or setting it to `false` restores frequency-only selection.
+Unseen emoji and other excluded clusters use their exact UTF-8 bytes. Text
 keeps its case, whitespace, punctuation and original Unicode representation.
 
 The budget includes four special IDs, 256 byte IDs, the retained alphabet and

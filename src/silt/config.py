@@ -59,6 +59,7 @@ class UnicodeBPEConfig(BaseModel):
     type: Literal["unicode_bpe"]
     vocab_size: int = Field(gt=260)
     character_coverage: float = Field(gt=0, le=1)
+    preserve_emoji: StrictBool = False
 
 
 class TrainingConfig(BaseModel):

@@ -33,6 +33,7 @@ def fit_tokenizer(
             train_documents,
             vocab_size=config.vocab_size,
             character_coverage=config.character_coverage,
+            preserve_emoji=config.preserve_emoji,
         )
     return CharacterTokenizer.from_documents(all_documents)
 

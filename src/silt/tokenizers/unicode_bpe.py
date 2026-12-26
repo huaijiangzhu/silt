@@ -17,6 +17,11 @@ type Word = tuple[int, ...]
 
 _HAN_OR_LATIN_PATTERN = regex.compile(r"(?P<han>\p{Han})|(?P<latin>\p{Latin})")
 
+# Match whole graphemes by their base, including flags and keycaps but not bare digits.
+_EMOJI_PATTERN = regex.compile(
+    r"[\p{Extended_Pictographic}\p{Regional_Indicator}\p{Emoji_Modifier}]|[0-9#*]\uFE0F?\u20E3"
+)
+
 
 def get_merge_group(grapheme: str) -> str | None:
     """Classify a grapheme by its first code point. None marks a merge boundary."""
@@ -112,7 +117,12 @@ class UnicodeBPE:
 
     @classmethod
     def fit(
-        cls, documents: Sequence[str], *, vocab_size: int, character_coverage: float
+        cls,
+        documents: Sequence[str],
+        *,
+        vocab_size: int,
+        character_coverage: float,
+        preserve_emoji: bool = False,
     ) -> Self:
         """Fit on training documents only, reserving all byte IDs before merges."""
         counts = Counter(g for text in documents for g in GRAPHEME.findall(text))
@@ -120,13 +130,14 @@ class UnicodeBPE:
         covered = 0
         alphabet = []
         for unit in sorted(counts, key=lambda g: (-counts[g], g)):
-            if covered >= target:
-                break
-            alphabet.append(unit)
-            covered += counts[unit]
+            if covered < target:
+                alphabet.append(unit)
+                covered += counts[unit]
+            elif preserve_emoji and _EMOJI_PATTERN.match(unit):
+                alphabet.append(unit)
         start = ALPHABET_START + len(alphabet)
         if start > vocab_size:
-            raise ValueError(f"character_coverage requires vocab_size >= {start}")
+            raise ValueError(f"Training alphabet requires vocab_size >= {start}")
         ids = {g: i for i, g in enumerate(alphabet, ALPHABET_START)}
         words = Counter(
             run for text in documents for run in _segments(text, ids) if len(run) > 1

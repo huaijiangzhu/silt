@@ -52,6 +52,47 @@ class UnicodeBPETest(unittest.TestCase):
             self.assertNotIn(SpecialToken.UNK, ids)
             self.assertEqual(tok.decode(ids), text)
 
+    def test_preserve_training_emoji(self) -> None:
+        """Reserve rare emoji clusters without admitting bare digits or held-out emoji."""
+        emoji = ["😂", "👍🏻", "❤️", "🇩🇪", "👨‍👩‍👧‍👦", "1️⃣", "#️⃣"]
+        text = "甲" * 100 + "1#*乙" + "".join(emoji)
+        config = UnicodeBPEConfig(
+            type="unicode_bpe",
+            vocab_size=300,
+            character_coverage=0.8,
+            preserve_emoji=True,
+        )
+        tok = fit_tokenizer(
+            config, train_documents=[text], all_documents=[text, "🫠"]
+        )
+        restored = tokenizer_from_state(json.loads(json.dumps(tok.state_dict())))
+        self.assertCountEqual(restored.alphabet, ["甲", *emoji])
+        for unit in emoji:
+            ids = tok.encode(unit)[1:-1]
+            self.assertEqual(len(ids), 1)
+            self.assertEqual(restored.encode(unit * 3)[1:-1], ids * 3)
+        self.assertEqual(
+            restored.encode("🫠")[1:-1], [BYTE_START + b for b in "🫠".encode()]
+        )
+        self.assertEqual(restored.decode(tok.encode(text)), text)
+
+    def test_emoji_budget(self) -> None:
+        """Use a merge slot for a rare emoji only when requested."""
+        docs = ["甲甲甲甲😂"]
+        baseline = UnicodeBPE.fit(docs, vocab_size=262, character_coverage=0.8)
+        self.assertEqual(baseline.alphabet, ["甲"])
+        self.assertEqual(len(baseline.encode("甲甲")), 3)
+        tok = UnicodeBPE.fit(
+            docs, vocab_size=262, character_coverage=0.8, preserve_emoji=True
+        )
+        self.assertEqual(tok.vocab_size, baseline.vocab_size)
+        self.assertEqual(tok.alphabet, ["甲", "😂"])
+        self.assertEqual(len(tok.encode("甲甲")), 4)
+        with self.assertRaisesRegex(ValueError, "262"):
+            UnicodeBPE.fit(
+                docs, vocab_size=261, character_coverage=0.8, preserve_emoji=True
+            )
+
     def test_ranked_merges(self) -> None:
         """Merge frequent pairs first, resolving repeats left to right."""
         docs = ["aaaaa", "aaaaa", "aaaa", "ab"]
