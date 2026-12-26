@@ -21,7 +21,10 @@ vocabulary before epoch sampling.
 token so every transition occurs once per selected document. The sampler
 shuffles whole samples and greedily fills a token budget. The collator shifts
 inputs and targets within each sample before concatenation. Positions restart
-at zero and cumulative offsets delimit causal attention. No padding is needed.
+at zero and cumulative offsets delimit causal attention. The collator does not pad. For block diffusion,
+`pack_blocks` then rounds up each sample separately. Unused slots are filled
+with the selected noise type and excluded from loss. Never borrow text from the next sample to fill
+them. See [block attention](../models/AGENTS.md#block-diffusion).
 
 ## Sampling a mixture
 

@@ -62,8 +62,24 @@ class DiffusionConfig(ModelConfig):
         return self
 
 
+class BlockDiffusionConfig(ModelConfig):
+    """Denoise each fixed-width block conditioned on completed earlier blocks."""
+
+    type: Literal["block_diffusion"] = "block_diffusion"
+    tokens_per_block: PositiveInt
+    noise_type: Literal["masked"] = "masked"
+
+    @model_validator(mode="after")
+    def validate_block_width(self) -> Self:
+        """Never shorten the last block at the context limit."""
+        if self.context_length % self.tokens_per_block:
+            raise ValueError("tokens_per_block must divide context_length")
+        return self
+
+
 ModelSettings = Annotated[
-    AutoregressiveConfig | DiffusionConfig, Field(discriminator="type")
+    AutoregressiveConfig | DiffusionConfig | BlockDiffusionConfig,
+    Field(discriminator="type"),
 ]
 
 

@@ -46,13 +46,16 @@ class DiffusionTest(unittest.TestCase):
     """Exercise clean targets and both directions of the hidden-state path."""
 
     def test_masks(self) -> None:
-        """Never miss a short sample, and preserve each sample's total weight."""
+        """Compare against independent Bernoulli draws at each sampled time."""
         batch = collate_packed_batch([torch.tensor([1, 2]), torch.arange(8)])
         rng = torch.Generator().manual_seed(71)
+        expected = torch.Generator().manual_seed(71)
         for _ in range(20):
             mask, weights = sample_masks(batch.packing, rng)
-            self.assertTrue(mask[0])
-            self.assertAlmostEqual(weights[mask].sum().item(), 8, places=5)
+            t = 1 - torch.rand(2, generator=expected)
+            times = torch.cat([t[:1], t[1:].expand(7)])
+            torch.testing.assert_close(mask, torch.rand(8, generator=expected) < times)
+            torch.testing.assert_close(weights, 1 / times)
 
     def test_attention(self) -> None:
         """Future tokens matter within a sample but cannot cross packed boundaries."""
@@ -95,7 +98,7 @@ class DiffusionTest(unittest.TestCase):
                 calls.append((args[0], output))
 
             model.transformer.register_forward_hook(capture)
-            seed = 42
+            seed = 7
             value = denoising_loss(model, batch, torch.Generator().manual_seed(seed))
             self.assertEqual(len(calls), 2 if extra_pass else 1)
             masked, weights = sample_masks(

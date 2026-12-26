@@ -24,6 +24,7 @@
 !/configs/width128.json
 !/configs/mixed128.json
 !/configs/loopholing.json
+!/configs/block_diffusion.json
 !/benchmarks/
 /benchmarks/*
 !/benchmarks/__init__.py
