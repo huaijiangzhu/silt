@@ -103,8 +103,8 @@ class UnicodeBPETest(unittest.TestCase):
         self.assertEqual(tok.decode(tok.encode("aaaaab")), "aaaaab")
 
     def test_boundaries_and_reload(self) -> None:
-        """Keep script boundaries and whitespace when replaying saved merges."""
-        docs = ["学习Bücher ？！\n"] * 3 + ["abc", "def"]
+        """Allow mixed scripts, digits, whitespace and punctuation in one token."""
+        docs = ["学习Bücher 233？！\n"] * 3 + ["abc", "def"]
         tok = UnicodeBPE.fit(docs, vocab_size=320, character_coverage=1)
         self.assertLess(tok.vocab_size, 320)
         state = json.loads(json.dumps(tok.state_dict()))
@@ -114,11 +114,23 @@ class UnicodeBPETest(unittest.TestCase):
             self.assertEqual(restored.decode(tok.encode(t)), t)
         self.assertEqual(
             [tok.decode([i]) for i in tok.encode(docs[0])[1:-1]],
-            ["学习", "Bücher", " ", "？", "！", "\n"],
+            [docs[0]],
         )
         self.assertEqual(len(tok.encode("abcdef")), 8)
         other = UnicodeBPE.fit(docs[::-1], vocab_size=320, character_coverage=1)
         self.assertEqual(other.state_dict(), tok.state_dict())
+
+    def test_hard_boundaries(self) -> None:
+        """Keep repeated emoji, document edges and special tokens out of merges."""
+        docs = ["a字😂😂b!"] * 4
+        tok = UnicodeBPE.fit(docs, vocab_size=320, character_coverage=1)
+        ids = tok.encode(docs[0])
+        self.assertEqual(ids[0], SpecialToken.BOS)
+        self.assertEqual(ids[-1], SpecialToken.EOS)
+        self.assertEqual(
+            [tok.decode([i]) for i in ids[1:-1]], ["a字", "😂", "😂", "b!"]
+        )
+        self.assertEqual(tok.encode("b!a字")[1:-1], [ids[-2], ids[1]])
 
     def test_byte_boundaries(self) -> None:
         """No merge may cross an excluded grapheme or consume its bytes."""

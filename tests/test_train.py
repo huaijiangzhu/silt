@@ -34,6 +34,7 @@ class TrainingTest(unittest.TestCase):
             tiny = Path(__file__).resolve().parents[1] / "configs/tiny.json"
             preset = json.loads(tiny.read_text())
             preset["max_training_tokens"] = 657
+            preset["tokens_per_batch"] = 84
             preset["model"]["tie_word_embeddings"] = False
             config_path = Path(tmp) / "untied.json"
             config_path.write_text(json.dumps(preset))
@@ -54,7 +55,8 @@ class TrainingTest(unittest.TestCase):
             self.assertEqual(metadata["version"], 1)
             self.assertEqual(metadata["documents"], {"train": 58, "val": 2})
             restored = load_tokenizer(run / "tokenizer.json")
-            self.assertEqual(restored.vocab_size, 270)
+            # Each of the 29 training numbers occurs twice and learns one merge.
+            self.assertEqual(restored.vocab_size, 4 + 256 + 10 + 29)
             self.assertEqual(restored.decode(restored.encode("新🙂")), "新🙂")
             for name in ("best", "last"):
                 self.assertTrue((run / "checkpoints" / f"{name}.safetensors").is_file())
@@ -64,10 +66,10 @@ class TrainingTest(unittest.TestCase):
                 for line in (run / "metrics.jsonl").read_text().splitlines()
             ]
             last = metrics[-1]
-            # Each epoch has 58 three-target samples in batches of 126 and 48.
-            # After 648 targets the last 48-target batch crosses the 657 budget.
-            self.assertEqual(last["tokens_seen"], 696)
-            self.assertEqual(last["step"], 8)
+            # Each number plus EOS gives two targets. Five epochs of 84 + 32
+            # targets leave 77 more, so the next full batch crosses the budget.
+            self.assertEqual(last["tokens_seen"], 664)
+            self.assertEqual(last["step"], 11)
             self.assertEqual(set(last["val_loss_by_source"]), {"a", "b"})
             self.assertAlmostEqual(
                 last["val_loss"], sum(last["val_loss_by_source"].values()) / 2

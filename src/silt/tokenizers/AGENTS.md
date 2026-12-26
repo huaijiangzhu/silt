@@ -27,8 +27,9 @@ keeps its case, whitespace, punctuation and original Unicode representation.
 
 The budget includes four special IDs, 256 byte IDs, the retained alphabet and
 learned merges. Raise the cap or lower coverage if the base vocabulary cannot
-fit. BPE learns pairs within uninterrupted runs of Han or Latin text. Digits,
-punctuation, whitespace, emoji and fallback bytes stay separate. Training stops
+fit. Allow merges across scripts, digits, punctuation and whitespace within a
+document. Keep emoji, fallback bytes and special tokens out of merges. Never
+learn pairs across document boundaries. Training stops
 at the vocabulary cap or when no pair occurs twice. Model dimensions use the
 actual vocabulary size.
 

@@ -1,4 +1,4 @@
-"""Learn BPE merges within Han and Latin runs, leaving fallback bytes intact."""
+"""Learn BPE merges across ordinary graphemes within each document."""
 
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Sequence
@@ -15,38 +15,28 @@ ALPHABET_START = BYTE_START + 256
 type Pair = tuple[int, int]
 type Word = tuple[int, ...]
 
-_HAN_OR_LATIN_PATTERN = regex.compile(r"(?P<han>\p{Han})|(?P<latin>\p{Latin})")
-
 # Match whole graphemes by their base, including flags and keycaps but not bare digits.
 _EMOJI_PATTERN = regex.compile(
     r"[\p{Extended_Pictographic}\p{Regional_Indicator}\p{Emoji_Modifier}]|[0-9#*]\uFE0F?\u20E3"
 )
 
 
-def get_merge_group(grapheme: str) -> str | None:
-    """Classify a grapheme by its first code point. None marks a merge boundary."""
-    match = _HAN_OR_LATIN_PATTERN.match(grapheme)
-    return match.lastgroup if match else None
-
-
 def _segments(text: str, alphabet: dict[str, int]) -> Iterator[Word]:
     """Yield mergeable runs and isolated tokens, preserving every input byte."""
     run = []
-    previous_merge_group = None
     for grapheme in GRAPHEME.findall(text):
         token = alphabet.get(grapheme)
-        merge_group = get_merge_group(grapheme) if token is not None else None
-        if run and merge_group != previous_merge_group:
+        if token is not None and not _EMOJI_PATTERN.match(grapheme):
+            run.append(token)
+            continue
+        if run:
             yield tuple(run)
             run.clear()
         if token is None:
             for byte in grapheme.encode("utf-8"):
                 yield (BYTE_START + byte,)
-        elif merge_group is not None:
-            run.append(token)
         else:
             yield (token,)
-        previous_merge_group = merge_group
     if run:
         yield tuple(run)
 
