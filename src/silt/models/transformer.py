@@ -67,7 +67,7 @@ class Transformer(nn.Module):
         input_ids: torch.Tensor,
         *,
         packing: SequencePacking | None = None,
-        previous_hidden: torch.Tensor | None = None,
+        previous_hidden_states: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """Return one contextual hidden state per token, preserving the token order."""
         if packing is None:
@@ -86,16 +86,16 @@ class Transformer(nn.Module):
             masked = input_ids == self.mask_id
             tokens = self.token_embedding(input_ids.masked_fill(masked, 0))
             tokens = torch.where(masked.unsqueeze(-1), self.mask_embedding, tokens)
-            if previous_hidden is not None:
+            if previous_hidden_states is not None:
                 tokens = tokens + torch.nn.functional.layer_norm(
-                    previous_hidden, (tokens.size(-1),)
+                    previous_hidden_states, (tokens.size(-1),)
                 )
         else:
             tokens = self.token_embedding(input_ids)
-        hidden = self.drop(tokens + self.position_embedding(positions))
+        hidden_states = self.drop(tokens + self.position_embedding(positions))
         for block in self.blocks:
-            hidden = block(hidden, packing)
-        return self.norm(hidden)
+            hidden_states = block(hidden_states, packing)
+        return self.norm(hidden_states)
 
 
 class LanguageModel(nn.Module):
@@ -146,12 +146,12 @@ class LanguageModel(nn.Module):
         self, input_ids: torch.Tensor, *, packing: SequencePacking | None = None
     ) -> torch.Tensor:
         """Score every token in a [B, S] batch or a packed [T] stream."""
-        hidden = self.transformer(input_ids, packing=packing)
-        return self.lm_head(hidden)
+        hidden_states = self.transformer(input_ids, packing=packing)
+        return self.lm_head(hidden_states)
 
     def next_token_logits(self, input_ids: torch.Tensor) -> torch.Tensor:
         """Project only the final position of each equal-length prefix."""
         if self.diffusion:
             raise ValueError("Use masked denoising for a diffusion checkpoint")
-        hidden = self.transformer(input_ids)
-        return self.lm_head(hidden[:, -1])
+        hidden_states = self.transformer(input_ids)
+        return self.lm_head(hidden_states[:, -1])

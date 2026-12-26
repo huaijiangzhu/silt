@@ -42,11 +42,13 @@ def denoising_loss(
     noisy = batch.target_ids.masked_fill(mask, model.transformer.mask_id).to(device)
     targets = batch.target_ids.masked_fill(~mask, -100).to(device)
     packing = batch.packing.to(device)
-    previous = None
+    previous_hidden_states = None
     if torch.rand((), generator=rng).item() < config.self_conditioning_probability:
         with torch.no_grad():
-            previous = model.transformer(noisy, packing=packing)
-    hidden = model.transformer(noisy, packing=packing, previous_hidden=previous)
-    logits = model.lm_head(hidden)
+            previous_hidden_states = model.transformer(noisy, packing=packing)
+    hidden_states = model.transformer(
+        noisy, packing=packing, previous_hidden_states=previous_hidden_states
+    )
+    logits = model.lm_head(hidden_states)
     losses = F.cross_entropy(logits, targets, reduction="none")
     return (losses * weights.to(device)).sum()

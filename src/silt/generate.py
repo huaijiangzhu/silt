@@ -69,13 +69,15 @@ def denoise(model: LanguageModel, count: int, temperature: float) -> torch.Tenso
     canvas = torch.full((count, length), mask_id, dtype=torch.long)
     priority = torch.rand(count, length)
     rows = torch.arange(count)
-    previous = None
+    previous_hidden_states = None
     for _ in range(length):
-        hidden = model.transformer(canvas, previous_hidden=previous)
+        hidden_states = model.transformer(
+            canvas, previous_hidden_states=previous_hidden_states
+        )
         if config.self_conditioning_probability > 0:
-            previous = hidden
+            previous_hidden_states = hidden_states
         positions = priority.argmax(dim=1)
-        logits = model.lm_head(hidden[rows, positions]) / temperature
+        logits = model.lm_head(hidden_states[rows, positions]) / temperature
         logits[:, [SpecialToken.PAD, SpecialToken.BOS, SpecialToken.UNK]] = -torch.inf
         for row, pos in enumerate(positions.tolist()):
             available = 1

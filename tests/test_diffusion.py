@@ -70,23 +70,23 @@ class DiffusionTest(unittest.TestCase):
             calls = []
 
             def capture(module, args, kwargs, output, calls=calls):
-                calls.append((args[0], kwargs.get("previous_hidden"), output))
+                calls.append((args[0], kwargs.get("previous_hidden_states"), output))
 
             model.transformer.register_forward_hook(capture, with_kwargs=True)
             value = denoising_loss(model, batch, torch.Generator().manual_seed(42))
             self.assertEqual(len(calls), 1 + int(probability))
-            noisy, previous, hidden = calls[-1]
+            noisy, previous_hidden_states, hidden_states = calls[-1]
             masked = noisy == 264
             self.assertTrue(masked.any())
             torch.testing.assert_close(noisy[~masked], batch.target_ids[~masked])
             if probability:
                 torch.testing.assert_close(noisy, calls[0][0])
-                self.assertIs(previous, calls[0][2])
-                self.assertFalse(previous.requires_grad)
+                self.assertIs(previous_hidden_states, calls[0][2])
+                self.assertFalse(previous_hidden_states.requires_grad)
             else:
-                self.assertIsNone(previous)
+                self.assertIsNone(previous_hidden_states)
             expected = torch.nn.functional.cross_entropy(
-                model.lm_head(hidden[masked]), batch.target_ids[masked]
+                model.lm_head(hidden_states[masked]), batch.target_ids[masked]
             )
             torch.testing.assert_close(value, expected * len(noisy))
             value.backward()
@@ -101,14 +101,19 @@ class DiffusionTest(unittest.TestCase):
             calls = []
 
             def capture(module, args, kwargs, output, calls=calls):
-                calls.append((args[0].clone(), kwargs["previous_hidden"], output))
+                calls.append(
+                    (args[0].clone(), kwargs["previous_hidden_states"], output)
+                )
 
             model.transformer.register_forward_hook(capture, with_kwargs=True)
             result = denoise(model, 8, 1.0)
             self.assertEqual(len(calls), 6)
-            for i, (ids, previous, _) in enumerate(calls):
+            for i, (ids, previous_hidden_states, _) in enumerate(calls):
                 self.assertTrue(((ids == 264).sum(1) == 6 - i).all())
-                self.assertIs(previous, calls[i - 1][2] if probability and i else None)
+                self.assertIs(
+                    previous_hidden_states,
+                    calls[i - 1][2] if probability and i else None,
+                )
                 torch.testing.assert_close(ids[ids != 264], result[ids != 264])
             self.assertTrue((result < 264).all())
 
