@@ -1,7 +1,6 @@
 """Train a small decoder on selected sources. All run artifacts are local and private."""
 
 import argparse
-import json
 import math
 import os
 import time
@@ -10,10 +9,10 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import torch
-from safetensors.torch import load_file, save_file
 from torch.nn import functional as F
 from torch.utils.data import DataLoader
 
+from silt.checkpoint import CheckpointManager
 from silt.config import LanguageModelConfig, TrainingConfig
 from silt.data import DocumentDataset, PackedBatch, create_dataloader
 from silt.data.documents import (
@@ -22,7 +21,7 @@ from silt.data.documents import (
     split_documents,
 )
 from silt.models import LanguageModel
-from silt.tokenizer import CharacterTokenizer
+from silt.tokenizers import fit_tokenizer
 
 
 def loss(
@@ -83,13 +82,12 @@ def train(args: argparse.Namespace) -> None:
     unknown = config.source_weights.keys() - {source for source, _ in rows}
     if unknown:
         raise ValueError(f"Unselected sources in source_weights: {sorted(unknown)}")
-    documents = [text for _, text in rows]
-    train_documents, val_documents = split_documents(
-        documents,
+    train_texts, val_texts = split_documents(
+        [text for _, text in rows],
         validation_fraction=config.validation_fraction,
         rng=torch.Generator().manual_seed(config.seed),
     )
-    held_out = set(val_documents)
+    held_out = set(val_texts)
     validation = defaultdict(list)
     for source, text in rows:
         if text in held_out:
@@ -102,11 +100,9 @@ def train(args: argparse.Namespace) -> None:
             config.source_weights,
         )
     del rows
-    counts = {"train": len(train_documents), "val": len(val_documents)}
-    tokenizer = CharacterTokenizer.from_documents(documents)
-    train_dataset = DocumentDataset(
-        train_documents, tokenizer, config.model.context_length
-    )
+    counts = {"train": len(train_texts), "val": len(val_texts)}
+    tokenizer = fit_tokenizer(config.tokenizer, train_texts)
+    train_dataset = DocumentDataset(train_texts, tokenizer, config.model.context_length)
     val_loaders = {
         source: create_dataloader(
             DocumentDataset(texts, tokenizer, config.model.context_length),
@@ -114,7 +110,7 @@ def train(args: argparse.Namespace) -> None:
         )
         for source, texts in validation.items()
     }
-    del documents, train_documents, val_documents
+    del train_texts, val_texts
     batches = repeat_epochs(
         train_dataset,
         config.tokens_per_batch,
@@ -127,19 +123,16 @@ def train(args: argparse.Namespace) -> None:
     )
     model = LanguageModel(model_config).to(device)
     params = sum(p.numel() for p in model.parameters())
-    run = args.out
-    run.mkdir(parents=True, exist_ok=False)
-    metadata = {
-        "config": model_config.model_dump(),
-        "training": config.model_dump(),
-        "chars": tokenizer.chars,
-        "version": version,
-        "documents": counts,
-        "params": params,
-        "args": vars(args),
-    }
-    (run / "config.json").write_text(
-        json.dumps(metadata, default=str, ensure_ascii=False)
+    checkpoints = CheckpointManager.create(
+        args.out,
+        config,
+        tokenizer,
+        metadata={
+            "version": version,
+            "documents": counts,
+            "params": params,
+            "args": vars(args),
+        },
     )
     print(device, params, "parameters", counts, flush=True)
     optimizer = torch.optim.AdamW(
@@ -199,8 +192,10 @@ def train(args: argparse.Namespace) -> None:
                 if device == "cuda"
                 else None,
             }
-            record_eval(run, model, record, best)
-            best = min(best, val)
+            checkpoints.log_metrics(record)
+            if val < best:
+                checkpoints.save_model(model, name="best", step=step)
+                best = val
             total.zero_()
             count = 0
             interval_start = time.monotonic()
@@ -210,9 +205,8 @@ def train(args: argparse.Namespace) -> None:
         if finished:
             break
 
-    save_checkpoint(run / "last.safetensors", model, step)
-    restored = LanguageModel(model_config)
-    restored.load_checkpoint_weights(load_file(run / "best.safetensors"))
+    checkpoints.save_model(model, name="last", step=step)
+    restored = checkpoints.load_model()
     with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device == "cuda"):
         score, _ = evaluate(restored.to(device), val_loaders, device)
     if not math.isclose(best, score, rel_tol=1e-4):
@@ -238,28 +232,6 @@ def repeat_epochs(
     while True:
         subset = dataset.sample_documents(probabilities, sampling_rng)
         yield from create_dataloader(subset, tokens_per_batch, shuffle_rng=shuffle_rng)
-
-
-def record_eval(run: Path, model: LanguageModel, record: dict, best: float) -> None:
-    """Append metrics and atomically replace the best weights on improvement."""
-    line = json.dumps(record, allow_nan=False)
-    with (run / "metrics.jsonl").open("a") as log:
-        print(line, file=log)
-    print(line, flush=True)
-    if record["val_loss"] < best:
-        save_checkpoint(run / "best.safetensors", model, int(record["step"]))
-
-
-def save_checkpoint(path: Path, model: LanguageModel, step: int) -> None:
-    """Save weights and step number atomically for later sampling."""
-    state = model.state_dict()
-    if model.tie_word_embeddings:
-        # Safetensors stores the shared matrix once, under the embedding key.
-        del state["lm_head.weight"]
-    weights = {k: v.cpu().contiguous() for k, v in state.items()}
-    tmp = path.with_suffix(".tmp")
-    save_file(weights, tmp, metadata={"step": str(step)})
-    tmp.replace(path)
 
 
 def main() -> None:

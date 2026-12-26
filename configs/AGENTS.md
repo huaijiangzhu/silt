@@ -12,7 +12,8 @@ FP32 and run SDPA independently on each segment. To try the mixed preset
 locally, set `precision` to `"fp32"` in a copy.
 
 Include the source named in `source_weights` when selecting mixed data.
-See [sampling](../src/silt/data/AGENTS.md).
+See [sampling](../src/silt/data/AGENTS.md) and
+[tokenizer settings](../src/silt/tokenizers/AGENTS.md).
 
 `tokens_per_batch` must be at least `model.context_length`. Use target tokens
 for warmup, evaluation intervals and the training budget.

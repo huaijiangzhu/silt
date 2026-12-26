@@ -1,4 +1,10 @@
 {
+  "tokenizer": {
+    "type": "unicode_bpe",
+    "vocab_size": 4096,
+    "character_coverage": 0.99,
+    "preserve_emoji": true
+  },
   "model": {
     "n_layer": 2,
     "n_head": 4,

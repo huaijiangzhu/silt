@@ -12,6 +12,8 @@
 !/src/silt/data/*.py
 !/src/silt/models/
 !/src/silt/models/*.py
+!/src/silt/tokenizers/
+!/src/silt/tokenizers/*.py
 !/configs/
 /configs/*
 !/configs/default.json
@@ -31,6 +33,7 @@
 !/uv.lock
 !/.python-version
 !/src/silt/data/AGENTS.md
+!/src/silt/tokenizers/AGENTS.md
 !/src/silt/models/AGENTS.md
 !/benchmarks/AGENTS.md
 !/configs/AGENTS.md

@@ -15,9 +15,8 @@ One Lance table, `datasets/documents.lance`, stores `id`, `source`, `timestamp` 
 the selected source labels and texts into memory, in table order.
 
 Training holds out 5% of distinct documents by default, rounded down with a minimum of one.
-Exact copies stay together. `CharacterTokenizer` builds a shared alphabet from
-the selected documents and restores it from the checkpoint for generation.
-Each Unicode grapheme cluster, including a combined emoji, occupies one token.
+Exact copies stay together. The training split determines the Unicode BPE
+vocabulary before epoch sampling.
 `DocumentDataset` splits each document into samples with one shared boundary
 token so every transition occurs once per selected document. The sampler
 shuffles whole samples and greedily fills a token budget. The collator shifts

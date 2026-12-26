@@ -6,11 +6,12 @@ import torch
 from safetensors.torch import load_file
 
 from benchmarks.attention import check_parity
+from silt.checkpoint import save_checkpoint
 from silt.config import LanguageModelConfig
 from silt.data import collate_packed_batch
 from silt.models import LanguageModel, Transformer
-from silt.tokenizer import SpecialToken
-from silt.train import loss, save_checkpoint
+from silt.tokenizers import SpecialToken
+from silt.train import loss
 
 
 class LanguageModelTest(unittest.TestCase):

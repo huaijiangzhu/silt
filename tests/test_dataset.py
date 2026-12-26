@@ -10,7 +10,7 @@ import torch
 
 from silt.data import DocumentDataset, create_dataloader
 from silt.data.documents import load_documents, split_documents
-from silt.tokenizer import CharacterTokenizer, SpecialToken
+from silt.tokenizers import SpecialToken, UnicodeBPE
 
 
 class DocumentDatasetTest(unittest.TestCase):
@@ -19,7 +19,7 @@ class DocumentDatasetTest(unittest.TestCase):
     def test_document_sampling(self) -> None:
         """Resample every epoch without dropping parts of long documents."""
         docs = ["abcd"] * 24
-        dataset = DocumentDataset(docs, CharacterTokenizer.from_documents(docs), 2)
+        dataset = DocumentDataset(docs, UnicodeBPE(list("abcd"), []), 2)
         probabilities = torch.full((len(docs),), 0.5)
 
         def epochs() -> list[list[int]]:
@@ -62,12 +62,12 @@ class DocumentDatasetTest(unittest.TestCase):
             loaded, validation_fraction=0.05, rng=torch.Generator().manual_seed(42)
         )
         self.assertFalse(set(train) & set(val))
-        tokenizer = CharacterTokenizer.from_documents(loaded)
-        ids = {c: i for i, c in enumerate(tokenizer.chars, len(SpecialToken))}
-        expected = Counter()
-        for document in documents:
-            seq = [SpecialToken.BOS, *map(ids.get, document), SpecialToken.EOS]
-            expected.update(itertools.pairwise(seq))
+        tokenizer = UnicodeBPE(list("abcdez甲乙"), [])
+        expected = Counter(
+            pair
+            for document in documents
+            for pair in itertools.pairwise(tokenizer.encode(document))
+        )
         actual = Counter()
         for split in (train, val):
             starts = Counter()
@@ -79,5 +79,5 @@ class DocumentDatasetTest(unittest.TestCase):
                     if a == SpecialToken.BOS:
                         starts[b] += 1
                     actual[a, b] += 1
-            self.assertIn(starts[ids["a"]], (0, 2))
+            self.assertEqual(starts[tokenizer.encode("a")[1]], split.count("abcde"))
         self.assertEqual(expected, actual)

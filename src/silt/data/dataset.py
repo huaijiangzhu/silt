@@ -5,7 +5,7 @@ from collections.abc import Iterable
 import torch
 from torch.utils.data import Dataset, Subset
 
-from silt.tokenizer import CharacterTokenizer
+from silt.tokenizers import Tokenizer
 
 
 class DocumentDataset(Dataset[torch.Tensor]):
@@ -14,7 +14,7 @@ class DocumentDataset(Dataset[torch.Tensor]):
     def __init__(
         self,
         documents: Iterable[str],
-        tokenizer: CharacterTokenizer,
+        tokenizer: Tokenizer,
         context_length: int,
     ) -> None:
         """Overlap samples by one token so each target is predicted exactly once."""
