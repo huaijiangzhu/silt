@@ -8,16 +8,18 @@ from silt.data import SequencePacking
 from silt.models.attention import FullAttention
 from silt.models.rotary_position_embedding import RotaryPositionEmbedding
 
+RMS_NORM_EPS = 1e-5
+
 
 class TransformerBlock(nn.Module):
     """Combine pre-normalized attention and feed-forward residuals."""
 
     def __init__(self, config: ModelConfig, *, causal: bool) -> None:
-        """Build the two residual branches with separate layer norms."""
+        """Give attention and the MLP independent RMSNorm scales."""
         super().__init__()
         d = config.n_embd
-        self.ln1 = nn.LayerNorm(d, bias=False)
-        self.ln2 = nn.LayerNorm(d, bias=False)
+        self.attention_norm = nn.RMSNorm(d, eps=RMS_NORM_EPS)
+        self.mlp_norm = nn.RMSNorm(d, eps=RMS_NORM_EPS)
         self.attn = FullAttention(config, causal=causal)
         self.mlp = nn.Sequential(
             nn.Linear(d, d * 4, bias=False),
@@ -33,8 +35,8 @@ class TransformerBlock(nn.Module):
         packing: SequencePacking | None = None,
     ) -> torch.Tensor:
         """Apply both residual updates."""
-        x = x + self.attn(self.ln1(x), rotations, packing)
-        return x + self.mlp(self.ln2(x))
+        x = x + self.attn(self.attention_norm(x), rotations, packing)
+        return x + self.mlp(self.mlp_norm(x))
 
 
 class Transformer(nn.Module):
@@ -53,7 +55,7 @@ class Transformer(nn.Module):
         self.blocks = nn.ModuleList(
             TransformerBlock(config, causal=causal) for _ in range(config.n_layer)
         )
-        self.norm = nn.LayerNorm(config.n_embd, bias=False)
+        self.final_norm = nn.RMSNorm(config.n_embd, eps=RMS_NORM_EPS)
 
     def forward(
         self, input_embeddings: torch.Tensor, *, packing: SequencePacking | None = None
@@ -81,4 +83,4 @@ class Transformer(nn.Module):
         hidden_states = self.drop(input_embeddings)
         for block in self.blocks:
             hidden_states = block(hidden_states, rotations, packing)
-        return self.norm(hidden_states)
+        return self.final_norm(hidden_states)
