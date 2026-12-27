@@ -6,7 +6,10 @@ from torch import nn
 from silt.config import ModelConfig
 from silt.data import SequencePacking
 from silt.models.attention import FullAttention
-from silt.models.rotary import RotaryEmbedding, RotaryEmbeddingCache
+from silt.models.rotary_position_embedding import (
+    RotaryPositionEmbedding,
+    RotaryPositionEmbeddingLayer,
+)
 
 
 class TransformerBlock(nn.Module):
@@ -29,7 +32,7 @@ class TransformerBlock(nn.Module):
     def forward(
         self,
         x: torch.Tensor,
-        rope: RotaryEmbedding,
+        rope: RotaryPositionEmbedding,
         packing: SequencePacking | None = None,
     ) -> torch.Tensor:
         """Apply both residual updates."""
@@ -38,13 +41,13 @@ class TransformerBlock(nn.Module):
 
 
 class Transformer(nn.Module):
-    """Share one set of rotary embeddings across all attention layers."""
+    """Share rotary position embeddings across all attention layers."""
 
     def __init__(self, config: ModelConfig, *, causal: bool) -> None:
-        """Build the rotary cache, Transformer blocks and final normalization."""
+        """Build the rotary position embedding layer, blocks and final normalization."""
         super().__init__()
         self.context_length = config.context_length
-        self.rope_cache = RotaryEmbeddingCache(
+        self.rotary_position_embedding = RotaryPositionEmbeddingLayer(
             config.n_embd // config.n_head,
             config.context_length,
             theta=config.rope_theta,
@@ -77,7 +80,7 @@ class Transformer(nn.Module):
             ):
                 raise ValueError("Expected one packed embedding per position")
 
-        rope = self.rope_cache(position_ids)
+        rope = self.rotary_position_embedding(position_ids)
         hidden_states = self.drop(input_embeddings)
         for block in self.blocks:
             hidden_states = block(hidden_states, rope, packing)

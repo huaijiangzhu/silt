@@ -7,8 +7,8 @@ from torch import nn
 
 
 @dataclass(frozen=True, slots=True)
-class RotaryEmbedding:
-    """Rotations for the current batch, independent of the attention layout."""
+class RotaryPositionEmbedding:
+    """Rotary position embedding for the current batch, shared by all layers."""
 
     _coefficients: torch.Tensor
 
@@ -21,8 +21,8 @@ class RotaryEmbedding:
         return torch.cat((rotated.flatten(-2).to(value.dtype), value), dim=-3)
 
 
-class RotaryEmbeddingCache(nn.Module):
-    """Precompute rotations for all supported positions without checkpoint weights."""
+class RotaryPositionEmbeddingLayer(nn.Module):
+    """Precompute rotary position embeddings for the full context length."""
 
     def __init__(self, head_dim: int, context_length: int, *, theta: float) -> None:
         """Assign one rotation frequency to each pair of channels."""
@@ -34,6 +34,6 @@ class RotaryEmbeddingCache(nn.Module):
         table = torch.stack((angles.cos(), angles.sin()), dim=-1)
         self._table = nn.Buffer(table[:, None, None, :, :], persistent=False)
 
-    def forward(self, position_ids: torch.Tensor) -> RotaryEmbedding:
+    def forward(self, position_ids: torch.Tensor) -> RotaryPositionEmbedding:
         """Select rotations using sample-local position IDs."""
-        return RotaryEmbedding(self._table[position_ids])
+        return RotaryPositionEmbedding(self._table[position_ids])

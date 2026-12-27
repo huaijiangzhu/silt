@@ -5,21 +5,23 @@ import torch
 
 from silt.config import AutoregressiveConfig
 from silt.models import AutoregressiveModel
-from silt.models.rotary import RotaryEmbeddingCache
+from silt.models.rotary_position_embedding import RotaryPositionEmbeddingLayer
 
 
-class RotaryEmbeddingTest(unittest.TestCase):
+class RotaryPositionEmbeddingTest(unittest.TestCase):
     """Check rotation angles and shared position lookups."""
 
     def test_query_key_angles(self) -> None:
         """At position one, rotate the two channel pairs by 1 and 0.01 radians."""
-        cache = RotaryEmbeddingCache(head_dim=4, context_length=2, theta=10_000)
+        rotary_position_embedding = RotaryPositionEmbeddingLayer(
+            head_dim=4, context_length=2, theta=10_000
+        )
         projections = (
             torch.tensor([[1.0, 0, 1, 0], [0, 1, 0, 1], [1, 2, 3, 4]])
             .view(1, 1, 3, 1, 4)
             .expand(1, 2, 3, 1, 4)
         )
-        rope = cache(torch.arange(2))
+        rope = rotary_position_embedding(torch.arange(2))
         rotated = rope.rotate_queries_and_keys(projections)
         torch.testing.assert_close(rotated[:, 0], projections[:, 0])
         torch.testing.assert_close(rotated[:, :, 2], projections[:, :, 2])
@@ -30,7 +32,7 @@ class RotaryEmbeddingTest(unittest.TestCase):
             ]
         )
         torch.testing.assert_close(rotated[0, 1, :2, 0], expected)
-        self.assertFalse(cache.state_dict())
+        self.assertFalse(rotary_position_embedding.state_dict())
 
     def test_configured_frequencies(self) -> None:
         """Look up rotations once for all layers using the configured frequency base."""
@@ -44,9 +46,11 @@ class RotaryEmbeddingTest(unittest.TestCase):
         )
         restored = AutoregressiveConfig.model_validate_json(config.model_dump_json())
         model = AutoregressiveModel(restored, vocab_size=16)
-        cache = model.transformer.rope_cache
+        rotary_position_embedding = model.transformer.rotary_position_embedding
         calls = []
-        cache.register_forward_hook(lambda module, args, result: calls.append(result))
+        rotary_position_embedding.register_forward_hook(
+            lambda module, args, result: calls.append(result)
+        )
         model(torch.tensor([[1, 4, 5]]))
         self.assertEqual(len(calls), 1)
 
@@ -61,13 +65,17 @@ class RotaryEmbeddingTest(unittest.TestCase):
 
     def test_packed_positions(self) -> None:
         """Restart angles for each sample and preserve the projection dtype."""
-        cache = RotaryEmbeddingCache(head_dim=8, context_length=3, theta=100)
+        rotary_position_embedding = RotaryPositionEmbeddingLayer(
+            head_dim=8, context_length=3, theta=100
+        )
         projections = torch.randn(5, 3, 2, 8, dtype=torch.bfloat16)
-        rope = cache(torch.tensor([0, 1, 2, 0, 1]))
+        rope = rotary_position_embedding(torch.tensor([0, 1, 2, 0, 1]))
         packed = rope.rotate_queries_and_keys(projections)
         expected = torch.cat(
             [
-                cache(torch.arange(len(seq))).rotate_queries_and_keys(seq)
+                rotary_position_embedding(
+                    torch.arange(len(seq))
+                ).rotate_queries_and_keys(seq)
                 for seq in projections.split([3, 2])
             ]
         )

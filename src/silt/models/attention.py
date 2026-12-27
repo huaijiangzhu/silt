@@ -12,7 +12,7 @@ from silt.config import ModelConfig
 from silt.data import SequencePacking
 
 if TYPE_CHECKING:
-    from silt.models.rotary import RotaryEmbedding
+    from silt.models.rotary_position_embedding import RotaryPositionEmbedding
 
 
 class FullAttention(nn.Module):
@@ -31,7 +31,7 @@ class FullAttention(nn.Module):
     def forward(
         self,
         x: torch.Tensor,
-        rope: RotaryEmbedding,
+        rope: RotaryPositionEmbedding,
         packing: SequencePacking | None = None,
     ) -> torch.Tensor:
         """Apply attention within each row or packed segment."""
