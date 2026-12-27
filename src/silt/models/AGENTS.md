@@ -15,12 +15,22 @@ tensor to `model(input_ids)`. Generation calls `model.next_token_logits(input_id
 to project just the final position of each row. `Transformer` returns contextual
 hidden states. `AutoregressiveModel.lm_head` projects them to vocabulary logits.
 Save token and noise embeddings at the model root.
-Position embeddings, blocks and final normalization stay under `transformer.`.
+Transformer blocks and final normalization stay under `transformer.`.
 
 Generation uses batched causal SDPA on equal-length prefixes. CPU and MPS
 training use FP32 with separate SDPA calls per segment. Keep attention
 probability dropout at zero for parity with CUDA varlen. Embedding, projection
 and MLP dropout remain configurable.
+
+## Rotary position embeddings
+
+Call `self.rotary_position_embedding(position_ids)` once per Transformer pass.
+Share the resulting complex tensor across layers. Packed samples and generation
+rows each start at position zero. Apply `apply_rope` to queries and keys only.
+Keep the rotation math and nonpersistent buffer in
+`rotary_position_embedding.py`. Rebuild the table
+from `model.rope_theta` on load. Checkpoints with a learned position table
+are incompatible.
 
 ## Weight tying
 

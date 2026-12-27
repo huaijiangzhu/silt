@@ -131,12 +131,16 @@ class AutoregressiveModelTest(unittest.TestCase):
             model.next_token_logits(batch.input_ids)
 
     def test_packed_gradients(self) -> None:
-        """Compare unequal segments and a single-token tail with padded SDPA."""
+        """Compare packed training, padded SDPA and prefix generation."""
         config = AutoregressiveConfig(
             n_layer=2, n_head=2, n_embd=64, context_length=8, dropout=0
         )
         samples = [torch.tensor(s) for s in ([1, 4, 2], [1, 5, 6, 7, 2], [8, 2])]
         model = AutoregressiveModel(config, vocab_size=16)
+        rows = torch.tensor([[1, 4, 5], [1, 6, 7]])
+        torch.testing.assert_close(
+            model.next_token_logits(rows[:, :2]), model(rows)[:, 1]
+        )
         check_parity(model, samples)
         batch = collate_packed_batch(samples)
         before = model(batch.input_ids, packing=batch.packing)

@@ -32,6 +32,22 @@ class ConfigTest(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 TrainingConfig.model_validate(values)
 
+    def test_rotary_settings(self) -> None:
+        """Require channel pairs within each head and a valid frequency base."""
+        with self.assertRaisesRegex(ValidationError, "even attention head"):
+            AutoregressiveConfig(
+                n_layer=1, n_head=2, n_embd=6, context_length=8, dropout=0
+            )
+        config = AutoregressiveConfig(
+            n_layer=1, n_head=2, n_embd=8, context_length=8, dropout=0
+        )
+        self.assertEqual(config.rope_theta, 10_000)
+        for theta in (None, "100", 0, 1, float("inf"), float("nan")):
+            with self.subTest(theta=theta), self.assertRaises(ValidationError):
+                AutoregressiveConfig.model_validate(
+                    {**config.model_dump(), "rope_theta": theta}
+                )
+
     def test_model_types(self) -> None:
         """Require a known model tag and validate only its own options."""
         path = Path(__file__).resolve().parents[1] / "configs/tiny.json"

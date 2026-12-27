@@ -6,6 +6,7 @@ from torch import nn
 from silt.config import ModelConfig
 from silt.data import SequencePacking
 from silt.models.attention import FullAttention
+from silt.models.rotary_position_embedding import RotaryPositionEmbedding
 
 
 class TransformerBlock(nn.Module):
@@ -26,20 +27,28 @@ class TransformerBlock(nn.Module):
         )
 
     def forward(
-        self, x: torch.Tensor, packing: SequencePacking | None = None
+        self,
+        x: torch.Tensor,
+        rotations: torch.Tensor,
+        packing: SequencePacking | None = None,
     ) -> torch.Tensor:
         """Apply both residual updates."""
-        x = x + self.attn(self.ln1(x), packing)
+        x = x + self.attn(self.ln1(x), rotations, packing)
         return x + self.mlp(self.ln2(x))
 
 
 class Transformer(nn.Module):
-    """Add positions to input embeddings and return one hidden state per token."""
+    """Share rotary position embeddings across all attention layers."""
 
     def __init__(self, config: ModelConfig, *, causal: bool) -> None:
-        """Construct the position table, attention stack and final layer norm."""
+        """Build the rotary position embedding layer, blocks and final normalization."""
         super().__init__()
-        self.position_embedding = nn.Embedding(config.context_length, config.n_embd)
+        self.context_length = config.context_length
+        self.rotary_position_embedding = RotaryPositionEmbedding(
+            config.n_embd // config.n_head,
+            config.context_length,
+            theta=config.rope_theta,
+        )
         self.drop = nn.Dropout(config.dropout)
         self.blocks = nn.ModuleList(
             TransformerBlock(config, causal=causal) for _ in range(config.n_layer)
@@ -55,18 +64,21 @@ class Transformer(nn.Module):
                 raise ValueError(
                     "Expected nonempty [batch, sequence, width] embeddings"
                 )
-            positions = torch.arange(
+            if input_embeddings.size(1) > self.context_length:
+                raise ValueError("Sequence exceeds context_length")
+            position_ids = torch.arange(
                 input_embeddings.size(1), device=input_embeddings.device
             )
         else:
-            positions = packing.position_ids
+            position_ids = packing.position_ids
             if (
                 input_embeddings.ndim != 2
-                or input_embeddings.shape[:-1] != positions.shape
+                or input_embeddings.shape[:-1] != position_ids.shape
             ):
                 raise ValueError("Expected one packed embedding per position")
 
-        hidden_states = self.drop(input_embeddings + self.position_embedding(positions))
+        rotations = self.rotary_position_embedding(position_ids)
+        hidden_states = self.drop(input_embeddings)
         for block in self.blocks:
-            hidden_states = block(hidden_states, packing)
+            hidden_states = block(hidden_states, rotations, packing)
         return self.norm(hidden_states)
