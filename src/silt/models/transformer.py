@@ -2,10 +2,12 @@
 
 import torch
 from torch import nn
+from torch.nn.attention.flex_attention import BlockMask
 
 from silt.config import ModelSettings
 from silt.data import SequencePacking
-from silt.models.attention import FullAttention
+from silt.data.diffusion import BlockPacking
+from silt.models.attention import FullAttention, build_packed_attention_mask
 from silt.models.rotary_position_embedding import RotaryPositionEmbedding
 
 RMS_NORM_EPS = 1e-5
@@ -32,10 +34,10 @@ class TransformerBlock(nn.Module):
         self,
         x: torch.Tensor,
         rotations: torch.Tensor,
-        packing: SequencePacking | None = None,
+        block_mask: BlockMask | None = None,
     ) -> torch.Tensor:
         """Apply both residual updates."""
-        x = x + self.attn(self.attention_norm(x), rotations, packing)
+        x = x + self.attn(self.attention_norm(x), rotations, block_mask)
         return x + self.mlp(self.mlp_norm(x))
 
 
@@ -58,10 +60,14 @@ class Transformer(nn.Module):
         self.final_norm = nn.RMSNorm(config.n_embd, eps=RMS_NORM_EPS)
 
     def forward(
-        self, input_embeddings: torch.Tensor, *, packing: SequencePacking | None = None
+        self,
+        input_embeddings: torch.Tensor,
+        *,
+        packing: SequencePacking | BlockPacking | None = None,
     ) -> torch.Tensor:
         """Preserve the shape of batched [B, S, D] or packed [T, D] embeddings."""
         if packing is None:
+            block_mask = None
             if input_embeddings.ndim != 3 or input_embeddings.size(1) == 0:
                 raise ValueError(
                     "Expected nonempty [batch, sequence, width] embeddings"
@@ -78,9 +84,14 @@ class Transformer(nn.Module):
                 or input_embeddings.shape[:-1] != position_ids.shape
             ):
                 raise ValueError("Expected one packed embedding per position")
+            if not input_embeddings.is_cuda:
+                raise RuntimeError(
+                    "Packed attention requires CUDA. Use batched inputs for CPU generation."
+                )
+            block_mask = build_packed_attention_mask(packing)
 
         rotations = self.rotary_position_embedding(position_ids)
         hidden_states = self.drop(input_embeddings)
         for block in self.blocks:
-            hidden_states = block(hidden_states, rotations, packing)
+            hidden_states = block(hidden_states, rotations, block_mask)
         return self.final_norm(hidden_states)

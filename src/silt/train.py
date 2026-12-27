@@ -75,6 +75,10 @@ def learning_rate(config: TrainingConfig, tokens: int) -> float:
 def train(args: argparse.Namespace) -> None:
     """Train on one snapshot and verify the best checkpoint after reloading."""
     config = TrainingConfig.model_validate_json(args.config.read_text())
+    if config.model.n_embd // config.model.n_head < 16:
+        raise ValueError(
+            "CUDA FlexAttention training requires at least 16 channels per head"
+        )
     torch.manual_seed(config.seed)
     torch.set_num_threads(config.num_threads)
     device = args.device

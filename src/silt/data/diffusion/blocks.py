@@ -7,20 +7,17 @@ import torch
 
 from silt.data.collator import (
     PackedBatch,
-    PackedKeyValues,
-    SequencePacking,
     cumulative_offsets,
     expand_ranges,
 )
 
 
 @dataclass(frozen=True)
-class BlockPacking(SequencePacking):
-    """Each query block sees its own keys plus the preceding clean blocks."""
+class BlockPacking:
+    """RoPE positions and the two key ranges visible to each query token."""
 
-    key_indices: torch.Tensor
-    key_offsets: torch.Tensor
-    max_key_length: int
+    position_ids: torch.Tensor
+    visible_ranges: torch.Tensor
 
     @classmethod
     def from_clean_prefixes(
@@ -30,43 +27,35 @@ class BlockPacking(SequencePacking):
         prefix_starts: torch.Tensor,
         prefix_lengths: torch.Tensor,
     ) -> Self:
-        """Give each query exactly two visible spans, its clean prefix and itself.
+        """Share a clean prefix across each block without copying its keys or values.
 
-        For [BOS, A, B, A′, B′, C′], B′ sees [BOS, A] followed by [B′].
+        For [BOS, A, B, A′, B′, C′], B′ sees [BOS, A] and [B′].
         Both B and B′ start at the same RoPE position, just after [BOS, A].
-        The prefix never includes the clean copy of the block being predicted.
         """
-        query_offsets = cumulative_offsets(query_lengths)
-        key_lengths = prefix_lengths + query_lengths
-        span_starts = torch.stack((prefix_starts, query_offsets[:-1]), dim=1)
-        span_lengths = torch.stack((prefix_lengths, query_lengths), dim=1)
+        offsets = cumulative_offsets(query_lengths)
+        ranges = torch.stack(
+            (
+                prefix_starts,
+                prefix_starts + prefix_lengths,
+                offsets[:-1],
+                offsets[1:],
+            )
+        )
         return cls(
             position_ids=expand_ranges(prefix_lengths, query_lengths),
-            cu_seqlens=query_offsets.int(),
-            max_seqlen=int(query_lengths.max()),
-            key_indices=expand_ranges(span_starts.flatten(), span_lengths.flatten()),
-            key_offsets=cumulative_offsets(key_lengths).int(),
-            max_key_length=int(key_lengths.max()),
+            visible_ranges=ranges.int().repeat_interleave(query_lengths, dim=1),
         )
 
-    def pack_key_values(
-        self, key: torch.Tensor, value: torch.Tensor
-    ) -> PackedKeyValues:
-        """Gather the clean prefix and the query block itself for each segment."""
-        projections = torch.stack((key, value), dim=1).index_select(0, self.key_indices)
-        key, value = projections.unbind(1)
-        return PackedKeyValues(key, value, self.key_offsets, self.max_key_length)
+    def allows_attention(self, query: torch.Tensor, key: torch.Tensor) -> torch.Tensor:
+        """Allow earlier clean blocks and the entire query block, including itself."""
+        prefix_start, prefix_end, block_start, block_end = self.visible_ranges.unbind()
+        in_prefix = (prefix_start[query] <= key) & (key < prefix_end[query])
+        in_block = (block_start[query] <= key) & (key < block_end[query])
+        return in_prefix | in_block
 
     def to(self, device: str | torch.device) -> Self:
-        """Move the shared attention layout once per batch."""
-        return type(self)(
-            self.position_ids.to(device),
-            self.cu_seqlens.to(device),
-            self.max_seqlen,
-            self.key_indices.to(device),
-            self.key_offsets.to(device),
-            self.max_key_length,
-        )
+        """Move the positions and visible ranges once per batch."""
+        return type(self)(self.position_ids.to(device), self.visible_ranges.to(device))
 
 
 @dataclass(frozen=True)
@@ -116,7 +105,7 @@ def pack_mixed_blocks(
     batch: PackedBatch, widths: torch.Tensor, mask_id: int
 ) -> MixedBlocks:
     """Keep the BOS or boundary input and pad only the last noisy block."""
-    lengths = batch.packing.cu_seqlens.diff().long()
+    lengths = batch.packing.sample_offsets.diff()
     counts = (lengths + widths - 1) // widths
     # Store one conditioning token and every clean block with a successor.
     # At width one this is exactly the original shifted input sequence.
@@ -130,7 +119,7 @@ def pack_mixed_blocks(
     # in the noisy stream, leaving unused tail positions masked.
     input_ids = batch.input_ids.new_full(packing.position_ids.shape, mask_id)
     clean_slots = expand_ranges(starts, clean_lengths)
-    source_slots = expand_ranges(batch.packing.cu_seqlens[:-1], clean_lengths)
+    source_slots = expand_ranges(batch.packing.sample_offsets[:-1], clean_lengths)
     input_ids[clean_slots] = batch.input_ids[source_slots]
 
     # AR predicts from the clean stream. Diffusion predicts from the noisy

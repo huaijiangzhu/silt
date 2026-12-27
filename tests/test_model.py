@@ -132,7 +132,7 @@ class AutoregressiveModelTest(unittest.TestCase):
 
     @requires_cuda
     def test_packed_gradients(self) -> None:
-        """Compare CUDA varlen with padded SDPA and check sample isolation."""
+        """Compare packed FlexAttention with padded SDPA and check sample isolation."""
         config = AutoregressiveConfig(
             n_layer=2, n_head=2, n_embd=64, context_length=8, dropout=0
         )

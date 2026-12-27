@@ -52,7 +52,7 @@ def prepare_denoising_batch(
     training: bool,
 ) -> DenoisingBatch:
     """Score every shifted AR target and only masked targets in larger blocks."""
-    count = len(batch.packing.cu_seqlens) - 1
+    count = len(batch.packing.sample_offsets) - 1
     if training:
         widths = sample_block_sizes(count, config.training_block_sizes, rng)
     else:

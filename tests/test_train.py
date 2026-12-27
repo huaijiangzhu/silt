@@ -28,6 +28,17 @@ class TrainingTest(unittest.TestCase):
             ):
                 train(argparse.Namespace(config=tiny, device=device))
 
+    def test_reject_small_heads_before_training(self) -> None:
+        """Fail before loading data or compiling an unsupported CUDA kernel."""
+        tiny = Path(__file__).resolve().parents[1] / "configs/tiny.json"
+        preset = json.loads(tiny.read_text())
+        preset["model"].update(n_head=4, n_embd=32)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "small_heads.json"
+            path.write_text(json.dumps(preset))
+            with self.assertRaisesRegex(ValueError, "16 channels per head"):
+                train(argparse.Namespace(config=path, device="cuda"))
+
     @requires_cuda
     def test_token_budget(self) -> None:
         """Finish the batch that crosses the budget and reload the checkpoint."""

@@ -23,7 +23,7 @@ The example uses a source named `essay`. Replace it with a source in your table.
 
 Run these commands from the project root with Python 3.12 and uv. Choose a
 new output directory each time. Training and validation require a CUDA GPU
-with BF16 and variable-length attention support. You can generate from a
+with BF16 and FlexAttention support. You can generate from a
 checkpoint on CPU.
 
 ```sh

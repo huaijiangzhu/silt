@@ -12,7 +12,8 @@ presets use BF16 on CUDA. Generation loads weights on CPU.
 
 All models use rotary position embeddings. Set `model.rope_theta` to a finite
 number greater than one (default 10,000). Each attention head must have an
-even number of channels.
+even number of channels. CUDA FlexAttention training requires at least 16
+channels per head. The tiny preset uses two heads at width 32.
 
 Include the source named in `source_weights` when selecting mixed data.
 See [sampling](../src/silt/data/AGENTS.md) and

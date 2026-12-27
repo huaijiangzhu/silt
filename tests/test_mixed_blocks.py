@@ -23,7 +23,7 @@ def config(width: int = 4) -> MixedBlockDiffusionConfig:
     return MixedBlockDiffusionConfig(
         n_layer=2,
         n_head=2,
-        n_embd=16,
+        n_embd=32,
         dropout=0,
         context_length=16,
         tokens_per_block=width,
@@ -59,31 +59,21 @@ class MixedBlocksTest(unittest.TestCase):
         )
         blocks = pack_mixed_blocks(batch, torch.tensor([1, 4]), 264)
         packing = blocks.packing
-        self.assertEqual(packing.cu_seqlens.tolist(), [0, 1, 2, 3, 7, 11, 15])
         self.assertEqual(
             packing.position_ids.tolist(), [0, 1, 0, 1, 2, 3, 4, 1, 2, 3, 4, 5, 6, 7, 8]
         )
-        key = torch.arange(15.0).view(15, 1, 1).requires_grad_()
-        value = key.detach() + 100
-        packed = packing.pack_key_values(key, value)
-        # A′ sees BOS and itself. B′ sees BOS, clean A and itself.
-        visible = [
-            [0],
-            [0, 1],
-            [2],
-            [2, 3, 4, 5, 6],
-            [2, 7, 8, 9, 10],
-            [2, 3, 4, 5, 6, 11, 12, 13, 14],
-        ]
-        self.assertEqual(packed.offsets.dtype, torch.int32)
-        self.assertEqual(packed.max_length, 9)
-        spans = packed.key.flatten().split(packed.offsets.diff().tolist())
-        self.assertEqual([span.tolist() for span in spans], visible)
-        torch.testing.assert_close(packed.value, packed.key + 100)
-        packed.key.sum().backward()
-        self.assertEqual(
-            key.grad.flatten().tolist(), [2, 1, 4, 2, 2, 2, 2, 1, 1, 1, 1, 1, 1, 1, 1]
+        indices = torch.arange(15)
+        allowed = packing.allows_attention(indices[:, None], indices[None, :])
+        # The second sample contains BOS, clean A, noisy A′ and noisy B′.
+        # B′ sees clean A but never A′. A′ cannot see its own answer.
+        visible = (
+            [[0], [0, 1], [2]]
+            + [[2, 3, 4, 5, 6]] * 4
+            + [[2, 7, 8, 9, 10]] * 4
+            + [[2, 3, 4, 5, 6, 11, 12, 13, 14]] * 4
         )
+        for row, expected in zip(allowed, visible, strict=True):
+            self.assertEqual(row.nonzero().flatten().tolist(), expected)
 
     @requires_cuda
     def test_mixed_logits_and_gradients(self) -> None:
@@ -109,7 +99,7 @@ class MixedBlocksTest(unittest.TestCase):
 
         ar = AutoregressiveModel(
             AutoregressiveConfig(
-                n_layer=2, n_head=2, n_embd=16, dropout=0, context_length=16
+                n_layer=2, n_head=2, n_embd=32, dropout=0, context_length=16
             ),
             vocab_size=264,
         ).cuda()
@@ -249,7 +239,7 @@ class MixedBlocksTest(unittest.TestCase):
                 model.config, batch, model.mask_id, torch.Generator(), training=False
             )
             draw.assert_not_called()
-        self.assertEqual(prepared.packing.max_seqlen, model.config.tokens_per_block)
+        self.assertEqual(len(prepared.input_ids), 1 + model.config.tokens_per_block)
         sizes = []
         model.transformer.register_forward_pre_hook(
             lambda module, args: sizes.append(args[0].shape[1])

@@ -23,7 +23,8 @@ Save token and noise embeddings at the model root.
 Transformer blocks and final normalization stay under `transformer.`.
 
 Generation uses batched causal SDPA on equal-length prefixes. Packed
-training and validation use CUDA varlen attention. Keep attention
+training and validation use compiled FlexAttention on CUDA. Build one
+BlockMask per forward and share it across heads and layers. Keep attention
 probability dropout at zero for parity with batched SDPA. Embedding, projection
 and MLP dropout remain configurable.
 
@@ -55,8 +56,8 @@ prefix and itself. B′ sees BOS, A and B′. It cannot read B or any other
 noisy block. RoPE positions include BOS and coincide for clean and noisy
 copies. At width 1, the queries are the shifted inputs in causal order.
 
-`BlockPacking.from_clean_prefixes` derives RoPE positions and visible
-key spans once per batch. CUDA uses varlen with separate query and key
-offsets. Each packing provides `pack_key_values` to assemble those spans.
-Check the spans on CPU and compare packed logits and gradients against
-independent prefixes on CUDA in `tests/test_mixed_blocks.py`.
+`BlockPacking.from_clean_prefixes` derives RoPE positions and the two
+visible ranges for each query. Pass the original K and V to FlexAttention.
+Keep sample isolation and causal or block visibility in the packing's
+`allows_attention` method. Check the masks on CPU and compare packed logits
+and gradients against independent prefixes on CUDA in `tests/test_mixed_blocks.py`.

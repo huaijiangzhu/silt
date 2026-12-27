@@ -6,7 +6,7 @@ import torch
 
 
 def cumulative_offsets(lengths: torch.Tensor) -> torch.Tensor:
-    """Exclusive segment starts with a final sentinel for varlen attention."""
+    """Return the start of each segment followed by the total length."""
     return torch.cat((lengths.new_zeros(1), lengths.cumsum(0)))
 
 
@@ -18,33 +18,21 @@ def expand_ranges(starts: torch.Tensor, lengths: torch.Tensor) -> torch.Tensor:
 
 
 @dataclass(frozen=True)
-class PackedKeyValues:
-    """Key and value projections aligned with the query segments."""
-
-    key: torch.Tensor
-    value: torch.Tensor
-    offsets: torch.Tensor
-    max_length: int
-
-
-@dataclass(frozen=True)
 class SequencePacking:
-    """Positions and boundaries for a flat stream of independent sequences."""
+    """Positions and sample boundaries for packed next-token prediction."""
 
     position_ids: torch.Tensor
-    cu_seqlens: torch.Tensor
-    max_seqlen: int
+    sample_offsets: torch.Tensor
 
-    def pack_key_values(
-        self, key: torch.Tensor, value: torch.Tensor
-    ) -> PackedKeyValues:
-        """Causal self-attention uses the same spans for queries, keys and values."""
-        return PackedKeyValues(key, value, self.cu_seqlens, self.max_seqlen)
+    def allows_attention(self, query: torch.Tensor, key: torch.Tensor) -> torch.Tensor:
+        """Allow keys from the start of this sample through the query itself."""
+        sample_start = query - self.position_ids[query]
+        return (sample_start <= key) & (key <= query)
 
     def to(self, device: str | torch.device) -> "SequencePacking":
-        """Move position and offset tensors together."""
+        """Move the packed layout with its inputs."""
         return SequencePacking(
-            self.position_ids.to(device), self.cu_seqlens.to(device), self.max_seqlen
+            self.position_ids.to(device), self.sample_offsets.to(device)
         )
 
 
@@ -52,7 +40,7 @@ def pack_sequences(lengths: torch.Tensor) -> SequencePacking:
     """Restart positions at zero in each independent sequence."""
     offsets = cumulative_offsets(lengths)
     positions = torch.arange(int(offsets[-1])) - offsets[:-1].repeat_interleave(lengths)
-    return SequencePacking(positions, offsets.int(), int(lengths.max()))
+    return SequencePacking(positions, offsets)
 
 
 @dataclass(frozen=True)
@@ -64,7 +52,7 @@ class PackedBatch:
     packing: SequencePacking
 
     def to(self, device: str) -> "PackedBatch":
-        """Move the tensors together, retaining the host-side maximum."""
+        """Move the shifted tokens and their layout together."""
         return PackedBatch(
             self.input_ids.to(device),
             self.target_ids.to(device),
@@ -74,7 +62,7 @@ class PackedBatch:
 
 def collate_packed_batch(samples: list[torch.Tensor]) -> PackedBatch:
     """Shift inside each sample, then concatenate and restart positions at zero."""
-    lengths = torch.tensor([len(s) - 1 for s in samples], dtype=torch.int32)
+    lengths = torch.tensor([len(s) - 1 for s in samples], dtype=torch.long)
     return PackedBatch(
         torch.cat([s[:-1] for s in samples]),
         torch.cat([s[1:] for s in samples]),

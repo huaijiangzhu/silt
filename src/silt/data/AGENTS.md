@@ -21,7 +21,8 @@ vocabulary before epoch sampling.
 token so every transition occurs once per selected document. The sampler
 shuffles whole samples and greedily fills a token budget. The collator shifts
 inputs and targets within each sample before concatenation. Positions restart
-at zero and cumulative offsets delimit causal attention. The collator does not pad.
+at zero and sample offsets delimit the original samples.
+For AR, the local position gives the distance to the first visible key. The collator does not pad.
 
 ## Sampling a mixture
 
