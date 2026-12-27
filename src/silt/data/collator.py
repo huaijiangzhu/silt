@@ -18,12 +18,28 @@ def expand_ranges(starts: torch.Tensor, lengths: torch.Tensor) -> torch.Tensor:
 
 
 @dataclass(frozen=True)
+class PackedKeyValues:
+    """Key and value projections aligned with the query segments."""
+
+    key: torch.Tensor
+    value: torch.Tensor
+    offsets: torch.Tensor
+    max_length: int
+
+
+@dataclass(frozen=True)
 class SequencePacking:
     """Positions and boundaries for a flat stream of independent sequences."""
 
     position_ids: torch.Tensor
     cu_seqlens: torch.Tensor
     max_seqlen: int
+
+    def pack_key_values(
+        self, key: torch.Tensor, value: torch.Tensor
+    ) -> PackedKeyValues:
+        """Causal self-attention uses the same spans for queries, keys and values."""
+        return PackedKeyValues(key, value, self.cu_seqlens, self.max_seqlen)
 
     def to(self, device: str | torch.device) -> "SequencePacking":
         """Move position and offset tensors together."""

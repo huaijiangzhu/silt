@@ -7,6 +7,7 @@ import torch
 
 from silt.data.collator import (
     PackedBatch,
+    PackedKeyValues,
     SequencePacking,
     cumulative_offsets,
     expand_ranges,
@@ -47,6 +48,14 @@ class BlockPacking(SequencePacking):
             key_offsets=cumulative_offsets(key_lengths).int(),
             max_key_length=int(key_lengths.max()),
         )
+
+    def pack_key_values(
+        self, key: torch.Tensor, value: torch.Tensor
+    ) -> PackedKeyValues:
+        """Gather the clean prefix and the query block itself for each segment."""
+        projections = torch.stack((key, value), dim=1).index_select(0, self.key_indices)
+        key, value = projections.unbind(1)
+        return PackedKeyValues(key, value, self.key_offsets, self.max_key_length)
 
     def to(self, device: str | torch.device) -> Self:
         """Move the shared attention layout once per batch."""

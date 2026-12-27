@@ -15,7 +15,6 @@ class ConfigTest(unittest.TestCase):
         for name in (
             "default",
             "tiny",
-            "tiny-bf16",
             "width128",
             "mixed128",
             "mixed_block_diffusion",
@@ -25,6 +24,7 @@ class ConfigTest(unittest.TestCase):
             self.assertEqual(
                 config.model_dump(mode="json"), json.loads(path.read_text())
             )
+            self.assertEqual(config.precision, "bf16")
             values = config.model_dump()
             with self.assertRaises(ValidationError):
                 TrainingConfig.model_validate({**values, "validation_fraction": 1})

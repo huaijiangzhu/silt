@@ -22,9 +22,9 @@ hidden states. `AutoregressiveModel.lm_head` projects them to vocabulary logits.
 Save token and noise embeddings at the model root.
 Transformer blocks and final normalization stay under `transformer.`.
 
-Generation uses batched causal SDPA on equal-length prefixes. CPU and MPS
-training use FP32 with separate SDPA calls per segment. Keep attention
-probability dropout at zero for parity with CUDA varlen. Embedding, projection
+Generation uses batched causal SDPA on equal-length prefixes. Packed
+training and validation use CUDA varlen attention. Keep attention
+probability dropout at zero for parity with batched SDPA. Embedding, projection
 and MLP dropout remain configurable.
 
 ## Rotary position embeddings
@@ -57,5 +57,6 @@ copies. At width 1, the queries are the shifted inputs in causal order.
 
 `BlockPacking.from_clean_prefixes` derives RoPE positions and visible
 key spans once per batch. CUDA uses varlen with separate query and key
-offsets. CPU pads the query and key spans independently. Compare packed
-logits and gradients against independent prefixes in `tests/test_mixed_blocks.py`.
+offsets. Each packing provides `pack_key_values` to assemble those spans.
+Check the spans on CPU and compare packed logits and gradients against
+independent prefixes on CUDA in `tests/test_mixed_blocks.py`.

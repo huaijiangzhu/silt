@@ -45,6 +45,8 @@ class DiffusionModel(nn.Module):
         packing: BlockPacking | None = None,
     ) -> torch.Tensor:
         """Substitute the input-only mask embedding before running the Transformer."""
+        if packing is not None and not isinstance(packing, BlockPacking):
+            raise ValueError("Block diffusion requires block packing for flat inputs")
         masked = input_ids == self.mask_id
         # Use a valid lookup index until we substitute the shared mask vector.
         input_embeddings = self.token_embedding(input_ids.masked_fill(masked, 0))

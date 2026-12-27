@@ -29,7 +29,7 @@
   ],
   "max_grad_norm": 1.0,
   "num_threads": 4,
-  "precision": "fp32",
+  "precision": "bf16",
   "tokens_per_batch": 2048,
   "max_training_tokens": 4000000,
   "warmup_tokens": 200000,

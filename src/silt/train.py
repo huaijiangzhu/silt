@@ -78,14 +78,15 @@ def train(args: argparse.Namespace) -> None:
     torch.manual_seed(config.seed)
     torch.set_num_threads(config.num_threads)
     device = args.device
-    if device == "cuda":
-        if config.precision != "bf16" or not torch.cuda.is_bf16_supported():
-            raise ValueError(
-                "CUDA varlen training requires BF16 support and a bf16 preset"
-            )
-        torch.cuda.reset_peak_memory_stats()
-    elif config.precision != "fp32":
-        raise ValueError("Use an fp32 preset for the CPU/MPS reference path")
+    if (
+        device != "cuda"
+        or not torch.cuda.is_available()
+        or not torch.cuda.is_bf16_supported()
+    ):
+        raise RuntimeError("Packed training requires a CUDA GPU with BF16 support.")
+    if config.precision != "bf16":
+        raise ValueError("Packed training requires a bf16 preset.")
+    torch.cuda.reset_peak_memory_stats()
     rows, version = load_source_documents(
         args.data, source=args.source, version=args.version
     )
@@ -171,7 +172,7 @@ def train(args: argparse.Namespace) -> None:
             group["lr"] = lr
         model.train()
         optimizer.zero_grad(set_to_none=True)
-        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device == "cuda"):
+        with torch.autocast("cuda", dtype=torch.bfloat16):
             if isinstance(model, DiffusionModel):
                 objective = denoising_loss(model, batch, noise_rng) / n
             else:
@@ -186,7 +187,7 @@ def train(args: argparse.Namespace) -> None:
         if tokens_seen >= next_eval or finished:
             train_loss = total.item() / count
             elapsed = time.monotonic() - interval_start
-            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device == "cuda"):
+            with torch.autocast("cuda", dtype=torch.bfloat16):
                 val, by_source = evaluate(model, val_loaders, device)
             record = {
                 "step": step,
@@ -197,9 +198,7 @@ def train(args: argparse.Namespace) -> None:
                 "val_loss_by_source": by_source,
                 "lr": lr,
                 "seconds": time.monotonic() - start,
-                "peak_memory_mb": torch.cuda.max_memory_allocated() / 1e6
-                if device == "cuda"
-                else None,
+                "peak_memory_mb": torch.cuda.max_memory_allocated() / 1e6,
             }
             if isinstance(model, DiffusionModel):
                 record["objective"] = model.config.type
@@ -220,7 +219,7 @@ def train(args: argparse.Namespace) -> None:
 
     checkpoints.save_model(model, name="last", step=step)
     restored = checkpoints.load_model()
-    with torch.autocast("cuda", dtype=torch.bfloat16, enabled=device == "cuda"):
+    with torch.autocast("cuda", dtype=torch.bfloat16):
         score, _ = evaluate(restored.to(device), val_loaders, device)
     if not math.isclose(best, score, rel_tol=1e-4):
         raise RuntimeError("Validation loss changed on reload")
@@ -261,7 +260,7 @@ def main() -> None:
     )
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--config", type=Path, default=Path("configs/default.json"))
-    parser.add_argument("--device", default="cpu", choices=["cpu", "mps", "cuda"])
+    parser.add_argument("--device", default="cuda", choices=["cuda"])
     train(parser.parse_args())
 
 

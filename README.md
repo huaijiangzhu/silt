@@ -22,8 +22,9 @@ Prepare a Lance table with `source` and `text` columns at
 The example uses a source named `essay`. Replace it with a source in your table.
 
 Run these commands from the project root with Python 3.12 and uv. Choose a
-new output directory each time. CPU is the default. Use `--device mps` on
-Apple Silicon or `--device cuda` with a BF16 preset on a compatible GPU host.
+new output directory each time. Training and validation require a CUDA GPU
+with BF16 and variable-length attention support. You can generate from a
+checkpoint on CPU.
 
 ```sh
 uv sync --locked

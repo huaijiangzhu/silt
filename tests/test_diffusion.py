@@ -22,6 +22,7 @@ from silt.inference.diffusion import denoise
 from silt.models import DiffusionModel
 from silt.tokenizers import UnicodeBPE
 from silt.train import train
+from tests import requires_cuda
 
 
 def make_model(width: int = 4) -> DiffusionModel:
@@ -41,13 +42,17 @@ def make_model(width: int = 4) -> DiffusionModel:
 class DiffusionTest(unittest.TestCase):
     """Check block-causal generation, training and checkpoint round trips."""
 
+    @requires_cuda
     def test_no_masks(self) -> None:
         """An entirely clean minibatch has a differentiable zero loss."""
-        model = make_model()
+        model = make_model().cuda()
         batch = collate_packed_batch([torch.tensor([1, 260, 2])])
-        with patch(
-            "silt.data.diffusion.masking.sample_timesteps",
-            return_value=torch.tensor([1e-6]),
+        with (
+            patch(
+                "silt.data.diffusion.masking.sample_timesteps",
+                return_value=torch.tensor([1e-6]),
+            ),
+            torch.autocast("cuda", dtype=torch.bfloat16),
         ):
             loss = denoising_loss(model, batch, torch.Generator().manual_seed(0))
         self.assertEqual(loss.item(), 0)
@@ -129,6 +134,7 @@ class DiffusionTest(unittest.TestCase):
             clone.to("meta")
             self.assertIs(clone.lm_head.weight is clone.token_embedding.weight, tied)
 
+    @requires_cuda
     def test_training_and_reload(self) -> None:
         """Fit and generate from both snapshots without reporting AR perplexity."""
         presets = Path(__file__).resolve().parents[1] / "configs"
@@ -156,7 +162,7 @@ class DiffusionTest(unittest.TestCase):
                         version=None,
                         source=["a"],
                         out=run,
-                        device="cpu",
+                        device="cuda",
                     )
                 )
             last = json.loads((run / "metrics.jsonl").read_text().splitlines()[-1])

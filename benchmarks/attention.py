@@ -22,7 +22,7 @@ def run_step(
 ) -> torch.Tensor:
     """Time the same forward, cross-entropy and backward work on both paths."""
     model.zero_grad(set_to_none=True)
-    with torch.autocast("cuda", dtype=torch.bfloat16, enabled=targets.is_cuda):
+    with torch.autocast("cuda", dtype=torch.bfloat16):
         logits = model(inputs, packing=packing)
         objective = F.cross_entropy(
             logits.flatten(0, -2), targets.flatten(), ignore_index=SpecialToken.PAD
@@ -43,7 +43,7 @@ def check_parity(
     reference = run_step(model, padded[:, :-1], targets)[targets != SpecialToken.PAD]
     gradients = [p.grad.clone() for p in model.parameters()]
     packed = run_step(model, batch.input_ids, batch.target_ids, batch.packing)
-    atol, rtol = (0.02, 0.05) if targets.is_cuda else (1e-5, 1e-4)
+    atol, rtol = 0.02, 0.05
     torch.testing.assert_close(packed, reference, atol=atol, rtol=rtol)
     packed_loss = F.cross_entropy(packed.float(), batch.target_ids)
     reference_loss = F.cross_entropy(reference.float(), batch.target_ids)
@@ -61,6 +61,14 @@ def check_parity(
 
 def benchmark(device: str, iterations: int) -> None:
     """Report synchronized step latency and useful tokens/sec without data loading."""
+    if (
+        device != "cuda"
+        or not torch.cuda.is_available()
+        or not torch.cuda.is_bf16_supported()
+    ):
+        raise RuntimeError(
+            "The packed attention benchmark requires a CUDA GPU with BF16 support."
+        )
     torch.manual_seed(42)
     torch.set_num_threads(4)
     config = AutoregressiveConfig(
@@ -79,14 +87,12 @@ def benchmark(device: str, iterations: int) -> None:
     ]:
         for _ in range(3):
             run_step(model, inputs, targets, packing)
-        if device == "cuda":
-            torch.cuda.synchronize()
-            torch.cuda.reset_peak_memory_stats()
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
         start = time.perf_counter()
         for _ in range(iterations):
             run_step(model, inputs, targets, packing)
-        if device == "cuda":
-            torch.cuda.synchronize()
+        torch.cuda.synchronize()
         elapsed = time.perf_counter() - start
         print(
             json.dumps(
@@ -95,9 +101,7 @@ def benchmark(device: str, iterations: int) -> None:
                     "device": device,
                     "ms_per_step": 1000 * elapsed / iterations,
                     "tokens_per_second": iterations * sum(lengths) / elapsed,
-                    "peak_memory_mb": torch.cuda.max_memory_allocated() / 1e6
-                    if device == "cuda"
-                    else None,
+                    "peak_memory_mb": torch.cuda.max_memory_allocated() / 1e6,
                 }
             )
         )
@@ -105,7 +109,7 @@ def benchmark(device: str, iterations: int) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--device", choices=["cpu", "cuda"], default="cuda")
+    parser.add_argument("--device", choices=["cuda"], default="cuda")
     parser.add_argument("--iterations", type=int, default=50)
     args = parser.parse_args()
     if args.iterations < 1:

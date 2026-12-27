@@ -12,11 +12,23 @@ import pyarrow as pa
 from silt.generate import sample
 from silt.tokenizers import load_tokenizer
 from silt.train import train
+from tests import requires_cuda
 
 
 class TrainingTest(unittest.TestCase):
     """Exercise the training loop on a synthetic snapshot."""
 
+    def test_reject_cpu_before_loading_data(self) -> None:
+        """Reject unsupported training devices before opening the dataset or run."""
+        tiny = Path(__file__).resolve().parents[1] / "configs/tiny.json"
+        for device in ("cpu", "mps"):
+            with (
+                self.subTest(device=device),
+                self.assertRaisesRegex(RuntimeError, "CUDA"),
+            ):
+                train(argparse.Namespace(config=tiny, device=device))
+
+    @requires_cuda
     def test_token_budget(self) -> None:
         """Finish the batch that crosses the budget and reload the checkpoint."""
         with TemporaryDirectory() as tmp:
@@ -44,7 +56,7 @@ class TrainingTest(unittest.TestCase):
                 version=None,
                 source=["a", "b"],
                 out=run,
-                device="cpu",
+                device="cuda",
             )
             with redirect_stdout(io.StringIO()):
                 train(args)
