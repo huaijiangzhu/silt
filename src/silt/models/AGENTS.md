@@ -24,10 +24,10 @@ and MLP dropout remain configurable.
 
 ## Rotary position embeddings
 
-Look up the RoPE cosine and sine tables once per Transformer pass and share
-them across layers. Use sample-local position IDs for packed inputs. Each
-generation row starts at zero. Rotate adjacent channel pairs of Q and K in
-each head before attention. Leave V unchanged. Rebuild the tables from
+Build one `RotaryEmbedding` per Transformer pass from sample-local position
+IDs. Share it across all layers. Each generation row starts at zero. Use
+`rope.rotate_queries_and_keys(qkv)` before attention and keep the rotation
+math and cache layout in `rotary.py`. Rebuild the cache from
 `model.rope_theta` on load. Checkpoints with a learned position table are
 incompatible.
 
