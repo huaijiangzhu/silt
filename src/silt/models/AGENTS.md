@@ -7,6 +7,12 @@ accept either model. Build models with the fitted tokenizer vocabulary size.
 The shared Transformer consumes embeddings in [B, S, D] or [T, D] layout.
 Keep noise and feedback in `DiffusionModel.compute_hidden_states`.
 
+Apply RMSNorm before attention, before the MLP and after the last block.
+Each site learns its own scale and uses a fixed epsilon of `1e-5` across
+precisions. The new parameter names make strict loading reject older
+LayerNorm checkpoints. Loopholing keeps its separate, non-affine LayerNorm
+on the feedback path.
+
 ## Autoregressive model
 
 The training loop calls `model(batch.input_ids, packing=batch.packing)` and
