@@ -1,8 +1,20 @@
-"""Shift and pack independent samples for causal attention."""
+"""Shift next-token targets and pack variable-length sequences."""
 
 from dataclasses import dataclass
 
 import torch
+
+
+def cumulative_offsets(lengths: torch.Tensor) -> torch.Tensor:
+    """Exclusive segment starts with a final sentinel for varlen attention."""
+    return torch.cat((lengths.new_zeros(1), lengths.cumsum(0)))
+
+
+def expand_ranges(starts: torch.Tensor, lengths: torch.Tensor) -> torch.Tensor:
+    """Concatenate arange(start, start + length) for each segment."""
+    offsets = cumulative_offsets(lengths)
+    positions = torch.arange(int(offsets[-1]))
+    return positions + (starts - offsets[:-1]).repeat_interleave(lengths)
 
 
 @dataclass(frozen=True)
@@ -18,6 +30,13 @@ class SequencePacking:
         return SequencePacking(
             self.position_ids.to(device), self.cu_seqlens.to(device), self.max_seqlen
         )
+
+
+def pack_sequences(lengths: torch.Tensor) -> SequencePacking:
+    """Restart positions at zero in each independent sequence."""
+    offsets = cumulative_offsets(lengths)
+    positions = torch.arange(int(offsets[-1])) - offsets[:-1].repeat_interleave(lengths)
+    return SequencePacking(positions, offsets.int(), int(lengths.max()))
 
 
 @dataclass(frozen=True)
@@ -40,11 +59,8 @@ class PackedBatch:
 def collate_packed_batch(samples: list[torch.Tensor]) -> PackedBatch:
     """Shift inside each sample, then concatenate and restart positions at zero."""
     lengths = torch.tensor([len(s) - 1 for s in samples], dtype=torch.int32)
-    offsets = torch.zeros(len(samples) + 1, dtype=torch.int32)
-    torch.cumsum(lengths, dim=0, out=offsets[1:])
-    positions = torch.arange(int(offsets[-1])) - offsets[:-1].repeat_interleave(lengths)
     return PackedBatch(
         torch.cat([s[:-1] for s in samples]),
         torch.cat([s[1:] for s in samples]),
-        SequencePacking(positions, offsets, int(lengths.max())),
+        pack_sequences(lengths),
     )

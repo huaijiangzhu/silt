@@ -1,17 +1,16 @@
 # Transformer
 
-Keep causal prediction in `autoregressive.py` and bidirectional denoising in
+Keep causal prediction in `autoregressive.py` and block denoising in
 `diffusion.py`. `AutoregressiveModel` and `DiffusionModel` each own the token embedding,
 a `Transformer` and the LM head. Use `LanguageModel` for type annotations that
 accept either model. Build models with the fitted tokenizer vocabulary size.
 The shared Transformer consumes embeddings in [B, S, D] or [T, D] layout.
-Keep noise and feedback in `DiffusionModel.compute_hidden_states`.
+Use `DiffusionModel.compute_hidden_states` to substitute the input-only mask embedding.
 
 Apply RMSNorm before attention, before the MLP and after the last block.
 Each site learns its own scale and uses a fixed epsilon of `1e-5` across
 precisions. The new parameter names make strict loading reject older
-LayerNorm checkpoints. Loopholing keeps its separate, non-affine LayerNorm
-on the feedback path.
+LayerNorm checkpoints.
 
 ## Autoregressive model
 
@@ -49,10 +48,14 @@ of 0.02.
 
 After attention changes, follow the [parity checks](../../../benchmarks/AGENTS.md).
 
-## Masked diffusion
+## Block diffusion
 
-For [masked diffusion](../AGENTS.md#masked-diffusion), attend bidirectionally
-inside each sample only. The input-only mask ID follows the fitted vocabulary.
-Carry the entire previous final hidden tensor, normalized at each position,
-into the token embeddings before the next transformer pass. Preserve the
-unconditioned first step. See [Loopholing, equations 5–8](https://arxiv.org/abs/2510.19304).
+Pack three blocks as [BOS, A, B, A′, B′, C′]. Each query sees its clean
+prefix and itself. B′ sees BOS, A and B′. It cannot read B or any other
+noisy block. RoPE positions include BOS and coincide for clean and noisy
+copies. At width 1, the queries are the shifted inputs in causal order.
+
+`BlockPacking.from_clean_prefixes` derives RoPE positions and visible
+key spans once per batch. CUDA uses varlen with separate query and key
+offsets. CPU pads the query and key spans independently. Compare packed
+logits and gradients against independent prefixes in `tests/test_mixed_blocks.py`.

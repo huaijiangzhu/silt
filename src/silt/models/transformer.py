@@ -3,7 +3,7 @@
 import torch
 from torch import nn
 
-from silt.config import ModelConfig
+from silt.config import ModelSettings
 from silt.data import SequencePacking
 from silt.models.attention import FullAttention
 from silt.models.rotary_position_embedding import RotaryPositionEmbedding
@@ -14,13 +14,13 @@ RMS_NORM_EPS = 1e-5
 class TransformerBlock(nn.Module):
     """Combine pre-normalized attention and feed-forward residuals."""
 
-    def __init__(self, config: ModelConfig, *, causal: bool) -> None:
+    def __init__(self, config: ModelSettings) -> None:
         """Give attention and the MLP independent RMSNorm scales."""
         super().__init__()
         d = config.n_embd
         self.attention_norm = nn.RMSNorm(d, eps=RMS_NORM_EPS)
         self.mlp_norm = nn.RMSNorm(d, eps=RMS_NORM_EPS)
-        self.attn = FullAttention(config, causal=causal)
+        self.attn = FullAttention(config)
         self.mlp = nn.Sequential(
             nn.Linear(d, d * 4, bias=False),
             nn.GELU(),
@@ -42,18 +42,18 @@ class TransformerBlock(nn.Module):
 class Transformer(nn.Module):
     """Share rotary position embeddings across all attention layers."""
 
-    def __init__(self, config: ModelConfig, *, causal: bool) -> None:
+    def __init__(self, config: ModelSettings) -> None:
         """Build the rotary position embedding layer, blocks and final normalization."""
         super().__init__()
-        self.context_length = config.context_length
+        self.context_length = config.max_input_length
         self.rotary_position_embedding = RotaryPositionEmbedding(
             config.n_embd // config.n_head,
-            config.context_length,
+            self.context_length,
             theta=config.rope_theta,
         )
         self.drop = nn.Dropout(config.dropout)
         self.blocks = nn.ModuleList(
-            TransformerBlock(config, causal=causal) for _ in range(config.n_layer)
+            TransformerBlock(config) for _ in range(config.n_layer)
         )
         self.final_norm = nn.RMSNorm(config.n_embd, eps=RMS_NORM_EPS)
 

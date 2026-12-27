@@ -6,7 +6,7 @@ allowlist ignores new presets by default.
 
 The default preset in `configs/default.json` uses 4 layers, 4 heads,
 width 64 and a 256-token context. Pass `--config configs/tiny.json`
-for a 1,280-token smoke test. The mixed preset uses width 128, BF16 on CUDA,
+for a 1,280-token smoke test. The `mixed128.json` AR preset uses width 128, BF16 on CUDA,
 2,048 targets per batch and a total of 10 million targets. CPU and MPS use
 FP32 and run SDPA independently on each segment. To try the mixed preset
 locally, set `precision` to `"fp32"` in a copy.
@@ -22,10 +22,12 @@ See [sampling](../src/silt/data/AGENTS.md) and
 `tokens_per_batch` must be at least `model.context_length`. Use target tokens
 for warmup, evaluation intervals and the training budget.
 
-Set `model.type` to `autoregressive` or `diffusion`. Only diffusion
-takes `model.sample_length` and the `model.loopholing` settings.
-Set `model.loopholing.feedback` to `"none"` (default) for plain diffusion.
-With `"hidden_states"`, sampling
-carries hidden states after the first step even when the training
-`self_conditioning_probability` is zero.
-Keep shared fields in `ModelConfig` and model-specific validation in its subclasses.
+Set `model.type` to `autoregressive` or `mixed_block_diffusion`.
+Use `configs/mixed_block_diffusion.json` for mixed training. Set
+`training_block_sizes` to a nonempty list of distinct positive integers
+that divide `context_length`. Width 1 selects next-token prediction.
+Choose a width above 1 from the same list for `tokens_per_block`, the
+validation and generation width. A list with one width trains at that
+fixed size. Diffusion settings are immutable after parsing.
+
+See [masking and loss](../src/silt/AGENTS.md#mixed-block-diffusion).

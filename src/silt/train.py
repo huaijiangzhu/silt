@@ -43,7 +43,7 @@ def evaluate(
 ) -> tuple[float, dict[str, float]]:
     """Weight the combined validation loss by token count across sources."""
     model.eval()
-    # Keep validation masks and feedback draws fixed across checkpoints.
+    # Keep validation masks fixed across checkpoints.
     rng = torch.Generator().manual_seed(0)
     total, count = 0.0, 0
     by_source = {}
@@ -202,7 +202,7 @@ def train(args: argparse.Namespace) -> None:
                 else None,
             }
             if isinstance(model, DiffusionModel):
-                record["objective"] = "masked_denoising"
+                record["objective"] = model.config.type
             else:
                 record["val_perplexity"] = math.exp(val)
             checkpoints.log_metrics(record)

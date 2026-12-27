@@ -1,4 +1,4 @@
-"""Masked diffusion, hidden feedback and checkpoint integration."""
+"""Mixed block diffusion, generation and checkpoint integration."""
 
 import argparse
 import io
@@ -7,173 +7,114 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Literal
+from unittest.mock import patch
 
 import lance
 import pyarrow as pa
 import torch
 
 from silt.checkpoint import load_checkpoint, save_checkpoint
-from silt.config import DiffusionConfig, LoopholingConfig, TrainingConfig
+from silt.config import MixedBlockDiffusionConfig
 from silt.data import collate_packed_batch
-from silt.diffusion import denoising_loss, sample_masks
+from silt.diffusion import denoising_loss
 from silt.generate import sample
 from silt.inference.diffusion import denoise
 from silt.models import DiffusionModel
 from silt.tokenizers import UnicodeBPE
-from silt.train import loss, train
+from silt.train import train
 
 
-def make_model(
-    probability: float, *, feedback: Literal["none", "hidden_states"] = "hidden_states"
-) -> DiffusionModel:
-    """Build a tiny deterministic denoiser with all byte IDs available."""
-    config = DiffusionConfig(
-        n_layer=1,
+def make_model(width: int = 4) -> DiffusionModel:
+    """Build a tiny denoiser with two attention layers and all byte IDs."""
+    config = MixedBlockDiffusionConfig(
+        n_layer=2,
         n_head=2,
         n_embd=16,
-        context_length=8,
+        context_length=12,
         dropout=0,
-        loopholing=LoopholingConfig(
-            feedback=feedback, self_conditioning_probability=probability
-        ),
-        sample_length=6,
+        tokens_per_block=width,
+        training_block_sizes=(1, width),
     )
-    return DiffusionModel(config, vocab_size=264)
+    return DiffusionModel(config, vocab_size=264).eval()
 
 
 class DiffusionTest(unittest.TestCase):
-    """Exercise clean targets and both directions of the hidden-state path."""
+    """Check block-causal generation, training and checkpoint round trips."""
 
-    def test_masks(self) -> None:
-        """Never miss a short sample, and preserve each sample's total weight."""
-        batch = collate_packed_batch([torch.tensor([1, 2]), torch.arange(8)])
-        rng = torch.Generator().manual_seed(71)
-        for _ in range(20):
-            mask, weights = sample_masks(batch.packing, rng)
-            self.assertTrue(mask[0])
-            self.assertAlmostEqual(weights[mask].sum().item(), 8, places=5)
-
-    def test_attention(self) -> None:
-        """Future tokens matter within a sample but cannot cross packed boundaries."""
-        model = make_model(0.5)
-        a, b = torch.tensor([1, 260, 261, 2]), torch.tensor([1, 263, 2])
-        batch = collate_packed_batch([a, b])
-        with self.assertRaisesRegex(TypeError, "causal"):
-            loss(model, batch)
-        packed = model(batch.target_ids, packing=batch.packing)
-        separate = torch.cat([model(t[None, 1:])[0] for t in (a, b)])
-        torch.testing.assert_close(packed, separate)
-        changed = model(torch.tensor([[260, 263, 2]]))
-        self.assertFalse(torch.allclose(packed[0], changed[0, 0]))
-
-    def test_packed_attention_gradients(self) -> None:
-        """Match bidirectional gradients against independent unpadded sequences."""
-        model = make_model(0.5).double()
-        mask_id = model.mask_id
-        samples = [torch.tensor([1, mask_id, 261, 2]), torch.tensor([1, mask_id, 2])]
-        batch = collate_packed_batch(samples)
-        packed = model(batch.target_ids, packing=batch.packing)
-        separate = torch.cat([model(row[None, 1:])[0] for row in samples])
-        weights = torch.randn_like(packed)
-        packed_grads = torch.autograd.grad(packed, model.parameters(), weights)
-        separate_grads = torch.autograd.grad(separate, model.parameters(), weights)
-        torch.testing.assert_close(packed_grads, separate_grads)
-
-    def test_feedback(self) -> None:
-        """The teacher sees identical noise, has no graph and runs only when enabled."""
-        batch = collate_packed_batch([torch.tensor([1, 260, 261, 262, 2])])
-        for feedback, probability, extra_pass in (
-            ("none", 1.0, False),
-            ("hidden_states", 0.0, False),
-            ("hidden_states", 1.0, True),
+    def test_no_masks(self) -> None:
+        """An entirely clean minibatch has a differentiable zero loss."""
+        model = make_model()
+        batch = collate_packed_batch([torch.tensor([1, 260, 2])])
+        with patch(
+            "silt.data.masking.sample_timesteps", return_value=torch.tensor([1e-6])
         ):
-            model = make_model(probability, feedback=feedback)
-            calls = []
+            loss = denoising_loss(model, batch, torch.Generator().manual_seed(0))
+        self.assertEqual(loss.item(), 0)
+        loss.backward()
+        self.assertEqual(model.mask_embedding.grad.norm().item(), 0)
 
-            def capture(module, args, output, calls=calls):
-                calls.append((args[0], output))
+    def test_no_future_attention(self) -> None:
+        """New blocks cannot change previous states even across layers."""
+        model = make_model()
+        ids = torch.tensor([[1, 260, 261, 262, 263, 264, 264, 261, 264]])
+        torch.testing.assert_close(model(ids)[:, :5], model(ids[:, :5]))
+        changed = ids.clone()
+        changed[0, 1] = 261
+        self.assertFalse(torch.allclose(model(changed)[:, 5:], model(ids)[:, 5:]))
 
-            model.transformer.register_forward_hook(capture)
-            seed = 42
-            value = denoising_loss(model, batch, torch.Generator().manual_seed(seed))
-            self.assertEqual(len(calls), 2 if extra_pass else 1)
-            masked, weights = sample_masks(
-                batch.packing, torch.Generator().manual_seed(seed)
-            )
-            self.assertTrue(masked.any())
-            inputs = calls[0][0]
-            torch.testing.assert_close(
-                inputs[masked], model.mask_embedding.expand_as(inputs[masked])
-            )
-            torch.testing.assert_close(
-                inputs[~masked], model.token_embedding(batch.target_ids[~masked])
-            )
-            if extra_pass:
-                previous_hidden_states = calls[0][1]
-                self.assertFalse(previous_hidden_states.requires_grad)
-                feedback_embeddings = torch.nn.functional.layer_norm(
-                    previous_hidden_states, (model.config.n_embd,)
-                )
-                torch.testing.assert_close(calls[1][0], inputs + feedback_embeddings)
-            hidden_states = calls[-1][1]
-            expected = torch.nn.functional.cross_entropy(
-                model.lm_head(hidden_states[masked]),
-                batch.target_ids[masked],
-                reduction="none",
-            )
-            torch.testing.assert_close(value, (expected * weights[masked]).sum())
-            value.backward()
-            grad = model.mask_embedding.grad
-            self.assertTrue(torch.isfinite(grad).all())
-            self.assertGreater(grad.norm(), 0)
-
-    @torch.no_grad()
-    def test_sampling(self) -> None:
-        """Start masked and carry the actual preceding hidden state between steps."""
-        for feedback, probability in (
-            ("none", 1.0),
-            ("hidden_states", 0.0),
-            ("hidden_states", 0.5),
-        ):
-            model = make_model(probability, feedback=feedback).eval()
-            calls = []
-
-            def capture(module, args, output, calls=calls):
-                calls.append((args[0], output))
-
-            model.transformer.register_forward_hook(capture)
-            result = denoise(model, 8, 1.0)
-            self.assertEqual(len(calls), 6)
-            final_embeddings = model.token_embedding(result)
-            for i, (inputs, _) in enumerate(calls):
-                if feedback == "hidden_states" and i:
-                    inputs = inputs - torch.nn.functional.layer_norm(
-                        calls[i - 1][1], (model.config.n_embd,)
-                    )
-                masked = torch.isclose(inputs, model.mask_embedding, atol=1e-6).all(
-                    dim=-1
-                )
-                self.assertTrue((masked.sum(1) == 6 - i).all())
-                torch.testing.assert_close(inputs[~masked], final_embeddings[~masked])
-            self.assertTrue((result < 264).all())
-
-    def test_byte_sampling(self) -> None:
-        """Out-of-order reveals must leave only complete UTF-8 byte sequences."""
-        model = make_model(0.5).eval()
+    def test_no_split_utf8(self) -> None:
+        """Each block must end on a complete UTF-8 character."""
         tok = UnicodeBPE(list("abcd"), [])
-        with torch.random.fork_rng(devices=[]):
-            torch.manual_seed(23)
-            rows = denoise(model, 64, 1.0)
-        for row in rows.tolist():
-            # Check the entire canvas even when an earlier EOS stops decoding.
-            tok.decode([i for i in row if i != 2])
+        for width in (2, 3, 4):
+            model = make_model(width)
+            ids = denoise(model, 16, 1.0)
+            self.assertFalse((ids == 264).any())
+            for row in ids.tolist():
+                self.assertNotIn("\ufffd", tok.decode(row))
+
+    def test_generation(self) -> None:
+        """Finish rows independently and preserve tokens when the canvas grows."""
+        model = make_model()
+        calls = []
+
+        def check_block(module, args):
+            calls.append(args[0].clone())
+
+        def force_tokens(module, args, output):
+            logits = torch.full_like(output, -torch.inf)
+            logits[:, 260] = 0
+            if len(calls) <= 4 or len(calls) > 8:
+                logits[0, 260] = -torch.inf
+                logits[0, 2] = 0
+            return logits
+
+        model.transformer.register_forward_pre_hook(check_block)
+        model.lm_head.register_forward_hook(force_tokens)
+        ids = denoise(model, 3, 1.0)
+        self.assertEqual(
+            [tuple(x.shape[:2]) for x in calls[::4]], [(3, 5), (2, 9), (2, 13)]
+        )
+        for i, x in enumerate(calls):
+            start = i // 4 * 4
+            torch.testing.assert_close(
+                x[:, 1 : start + 1],
+                model.token_embedding.weight[260].expand_as(x[:, 1 : start + 1]),
+            )
+            self.assertTrue(
+                (
+                    (x[:, start + 1 :] == model.mask_embedding).all(-1).sum(1)
+                    == 4 - i % 4
+                ).all()
+            )
+        self.assertEqual(
+            ids.tolist(), [[2] + [0] * 11, [260] * 8 + [2, 0, 0, 0], [260] * 12]
+        )
 
     def test_checkpoint_and_weight_tying(self) -> None:
         """Reload the input-only mask and keep shared weights across conversions."""
         ids = torch.tensor([[264, 260, 264]])
         for tied in (True, False):
-            config = make_model(0.5).config.model_copy(
+            config = make_model().config.model_copy(
                 update={"tie_word_embeddings": tied}
             )
             model = DiffusionModel(config, vocab_size=264)
@@ -191,11 +132,10 @@ class DiffusionTest(unittest.TestCase):
         """Fit and generate from both snapshots without reporting AR perplexity."""
         presets = Path(__file__).resolve().parents[1] / "configs"
         preset = json.loads((presets / "tiny.json").read_text())
-        config = TrainingConfig.model_validate_json(
-            (presets / "loopholing.json").read_text()
-        )
         preset["model"].update(
-            config.model.model_dump(include={"type", "loopholing", "sample_length"})
+            type="mixed_block_diffusion",
+            tokens_per_block=4,
+            training_block_sizes=[1, 4, 8],
         )
         preset["max_training_tokens"] = 256
         with TemporaryDirectory() as tmp:
@@ -219,7 +159,7 @@ class DiffusionTest(unittest.TestCase):
                     )
                 )
             last = json.loads((run / "metrics.jsonl").read_text().splitlines()[-1])
-            self.assertEqual(last["objective"], "masked_denoising")
+            self.assertEqual(last["objective"], "mixed_block_diffusion")
             self.assertNotIn("val_perplexity", last)
             for name in ("best", "last"):
                 self.assertEqual(len(sample(run, 8, checkpoint=name)), 8)

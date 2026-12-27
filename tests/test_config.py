@@ -4,7 +4,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from silt.config import AutoregressiveConfig, DiffusionConfig, TrainingConfig
+from silt.config import AutoregressiveConfig, MixedBlockDiffusionConfig, TrainingConfig
 
 
 class ConfigTest(unittest.TestCase):
@@ -18,7 +18,7 @@ class ConfigTest(unittest.TestCase):
             "tiny-bf16",
             "width128",
             "mixed128",
-            "loopholing",
+            "mixed_block_diffusion",
         ):
             path = Path(__file__).resolve().parents[1] / "configs" / f"{name}.json"
             config = TrainingConfig.model_validate_json(path.read_text())
@@ -56,38 +56,18 @@ class ConfigTest(unittest.TestCase):
             TrainingConfig.model_validate(preset).model, AutoregressiveConfig
         )
         model = preset["model"]
-        model.update(sample_length=8, loopholing={"self_conditioning_probability": 0.5})
+        model.update(tokens_per_block=4, training_block_sizes=[1, 4, 8])
         with self.assertRaises(ValidationError):
             TrainingConfig.model_validate(preset)
-        model["type"] = "diffusion"
-        self.assertIsInstance(
-            TrainingConfig.model_validate(preset).model, DiffusionConfig
-        )
-        model["sample_length"] = model["context_length"] + 1
+        model["type"] = "mixed_block_diffusion"
+        config = TrainingConfig.model_validate(preset).model
+        self.assertIsInstance(config, MixedBlockDiffusionConfig)
         with self.assertRaises(ValidationError):
-            TrainingConfig.model_validate(preset)
-        model.pop("sample_length")
-        with self.assertRaises(ValidationError):
-            TrainingConfig.model_validate(preset)
-
-    def test_loopholing(self) -> None:
-        """Allow plain diffusion and reject ambiguous or unsupported feedback."""
-        path = Path(__file__).resolve().parents[1] / "configs/loopholing.json"
-        model = json.loads(path.read_text())["model"]
-        model.pop("loopholing")
-        defaults = DiffusionConfig.model_validate(model).loopholing
-        self.assertEqual(defaults.feedback, "none")
-        self.assertEqual(defaults.self_conditioning_probability, 0.5)
-        self.assertEqual(DiffusionConfig(**model, loopholing={}).loopholing, defaults)
-        with self.assertRaises(ValidationError):
-            DiffusionConfig(**model, self_conditioning_probability=0.5)
-        for option in (
-            None,
-            {"self_conditioning_probability": 1.1},
-            {"feedback": "expected_embeddings", "self_conditioning_probability": 0.5},
-        ):
-            with self.assertRaises(ValidationError):
-                DiffusionConfig(**model, loopholing=option)
+            config.tokens_per_block = 8
+        for invalid in (True, 0, "4", 4.0, 1, 2):
+            with self.subTest(value=invalid), self.assertRaises(ValidationError):
+                model["tokens_per_block"] = invalid
+                TrainingConfig.model_validate(preset)
 
     def test_require_bpe(self) -> None:
         """Reject character training and missing tokenizer settings."""

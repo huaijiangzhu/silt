@@ -21,7 +21,7 @@ vocabulary before epoch sampling.
 token so every transition occurs once per selected document. The sampler
 shuffles whole samples and greedily fills a token budget. The collator shifts
 inputs and targets within each sample before concatenation. Positions restart
-at zero and cumulative offsets delimit causal attention. No padding is needed.
+at zero and cumulative offsets delimit causal attention. The collator does not pad.
 
 ## Sampling a mixture
 
@@ -39,3 +39,16 @@ vocabulary unchanged. A separate seeded generator controls document selection.
 
 When changing the sampler or collator, test that a long document contributes
 one EOS target and that no target crosses a sample boundary.
+
+## Mixed block batches
+
+`pack_mixed_blocks` in `blocks.py` maps each original target to one
+prediction slot. Width 1 keeps the shifted input stream. Larger widths
+pack the conditioning token (BOS or carry), clean prefix copies and
+masked blocks. Never borrow text from another sample to fill a tail.
+See [block attention](../models/AGENTS.md#block-diffusion).
+
+`prepare_denoising_batch` in `masking.py` draws noise only for real
+diffusion targets. A partial block with one token still uses its sampled
+width. Only width 1 receives AR supervision. Keep the prediction slots,
+labels and weights in identical order. See `tests/test_masking.py`.

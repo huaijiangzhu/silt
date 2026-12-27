@@ -23,13 +23,14 @@ to a fresh output directory.
 - `config.json` holds the validated training preset, including tokenizer settings.
 - `metadata.json` records the runtime arguments, Lance version, document counts and parameter count.
 - `tokenizer.json` stores the fitted vocabulary and the ordered merges. Both checkpoints share this file.
-- `metrics.jsonl` records token counts, training throughput, loss, per-source validation loss, validation perplexity and peak CUDA memory.
+- `metrics.jsonl` records token counts, training throughput, loss, per-source validation loss and peak CUDA memory. Only AR runs report perplexity.
 - `checkpoints/best.safetensors` stores the weights with the lowest validation loss.
 - `checkpoints/last.safetensors` stores the weights after the final optimizer step.
 
 Generation reads the config, tokenizer and selected weights. Keep the CLI in
-`generate.py` and the two sampling loops in `inference/autoregressive.py` and
-`inference/diffusion.py`. Both use the byte constraints in `inference/utf8.py`.
+`generate.py`. The sampling loops in `inference/autoregressive.py` and
+`inference/diffusion.py` share the byte constraints
+in `inference/utf8.py`.
 
 Generation uses the best checkpoint by default. To compare it with the final
 weights, run the same generation command twice with `--seed 42` and the same
@@ -39,36 +40,17 @@ When changing checkpoint formats, test saving, reloading and generation.
 Run `uv run --locked python -m unittest discover -s tests` from the
 project root.
 
-## Masked diffusion
+## Mixed block diffusion
 
-`configs/loopholing.json` uses the mixed BF16 preset with a bidirectional
-denoiser. Set `model.loopholing.feedback` to `"none"` for plain masked diffusion.
-With `"hidden_states"`, sampling carries feedback after the first step.
-The nested `self_conditioning_probability` controls only the extra forward
-in the denoising loss during training and validation.
-Use `configs/mixed128.json` for the AR baseline.
-Use the same tokenizer, split, sampling seed and exposure budget for both
-denoisers. Extra no-grad forwards still cost compute.
+Choose a training width uniformly per sample after batching. Width 1
+uses shifted next-token cross-entropy with weight one on every target.
+For larger widths, draw a fresh t uniformly in (0, 1] per block. Mask
+each real target independently with probability t and weight selected
+losses by 1/t. Keep blocks with no masks. The denominator counts all
+original targets once, including EOS. Validation fixes the width and
+replays the same noise seed. Report the weighted loss without exponentiating it.
 
-Run from the project root. Replace the example labels with your selected sources, including every weighted source.
-
-```sh
-uv run --locked silt-train --device cuda --config configs/loopholing.json --source essay wechat --out runs/loopholing
-uv run --locked silt-generate runs/loopholing --seed 42 --count 8
-```
-
-For CPU tests use a copy with FP32 and smaller token budgets.
-
-Use packed target IDs as the clean canvas. They include EOS once and exclude
-BOS and the repeated boundary input. Draw a uniform positive mask count per
-sample and a uniform subset of that size. Weight each masked loss by length
-divided by mask count, then normalize by total clean tokens. This is the
-mask-count form of the linear absorbing objective for a time-independent
-predictor. The feedback coin is per batch and shares the same corrupted
-canvas between passes. Keep the first forward outside autograd.
-
-Validation replays fixed masks and feedback draws. Treat `val_loss` as a
-denoising objective, not an AR log likelihood. Do not convert it to AR BPB
-or perplexity. `tokens_seen` measures clean positions including visible ones.
-Generation starts with `sample_length` masks, reveals one token per row per
-step and decodes up to EOS. Finish a UTF-8 scalar before sampling elsewhere.
+Keep [packing and masking](data/AGENTS.md#mixed-block-batches) separate
+from the forward pass in `diffusion.py`. During generation, keep completed
+blocks frozen, reveal one token per row per step and finish the current
+block before locating its first EOS in text order.

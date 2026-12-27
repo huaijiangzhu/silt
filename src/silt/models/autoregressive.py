@@ -20,7 +20,7 @@ class AutoregressiveModel(nn.Module):
         super().__init__()
         self.config = config
         self.token_embedding = nn.Embedding(vocab_size, config.n_embd)
-        self.transformer = Transformer(config, causal=True)
+        self.transformer = Transformer(config)
         initialize_weights(self.token_embedding, self.transformer)
         self.lm_head = build_lm_head(
             self.token_embedding, tie_word_embeddings=config.tie_word_embeddings
