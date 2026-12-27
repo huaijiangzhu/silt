@@ -12,6 +12,8 @@
     "n_embd": 128,
     "dropout": 0.1,
     "context_length": 256,
+    "position_embedding": "rope",
+    "rope_theta": 10000,
     "tie_word_embeddings": true,
     "attention_dropout": 0.0
   },

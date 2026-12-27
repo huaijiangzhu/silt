@@ -24,12 +24,23 @@ class ModelConfig(BaseModel):
     tie_word_embeddings: StrictBool = True
     attention_dropout: Literal[0.0] = 0.0
     context_length: PositiveInt
+    position_embedding: Literal["learned", "rope"] = "learned"
+    rope_theta: float | None = Field(
+        default=None, gt=1, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
-    def validate_heads(self) -> Self:
-        """Require equal-width attention heads."""
+    def validate_attention(self) -> Self:
+        """Validate attention head widths and resolve the rotary frequency base."""
         if self.n_embd % self.n_head:
             raise ValueError("n_embd must be divisible by n_head")
+        if self.position_embedding == "rope":
+            if (self.n_embd // self.n_head) % 2:
+                raise ValueError("RoPE requires an even attention head dimension")
+            if self.rope_theta is None:
+                self.rope_theta = 10_000.0
+        elif self.rope_theta is not None:
+            raise ValueError("rope_theta requires rotary positions")
         return self
 
 
@@ -56,7 +67,7 @@ class DiffusionConfig(ModelConfig):
 
     @model_validator(mode="after")
     def validate_sample_length(self) -> Self:
-        """Keep the denoising canvas within the position table."""
+        """Keep the denoising canvas within the context length."""
         if self.sample_length > self.context_length:
             raise ValueError("sample_length exceeds context_length")
         return self

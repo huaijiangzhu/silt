@@ -32,6 +32,34 @@ class ConfigTest(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 TrainingConfig.model_validate(values)
 
+    def test_rotary_head_width(self) -> None:
+        """Only rotary positions require each head to have even width."""
+        config = AutoregressiveConfig(
+            n_layer=1, n_head=2, n_embd=6, context_length=8, dropout=0
+        )
+        self.assertEqual(config.position_embedding, "learned")
+        with self.assertRaisesRegex(ValidationError, "even attention head"):
+            AutoregressiveConfig.model_validate(
+                {**config.model_dump(), "position_embedding": "rope"}
+            )
+
+    def test_rope_theta(self) -> None:
+        """Resolve the base for older runs and catch unused or invalid settings."""
+        settings = {
+            "n_layer": 1,
+            "n_head": 2,
+            "n_embd": 8,
+            "context_length": 8,
+            "dropout": 0,
+        }
+        with self.assertRaisesRegex(ValidationError, "rope_theta"):
+            AutoregressiveConfig(**settings, rope_theta=100)
+        settings["position_embedding"] = "rope"
+        self.assertEqual(AutoregressiveConfig(**settings).rope_theta, 10_000)
+        for theta in (-1, 0, 1, float("inf"), float("nan")):
+            with self.assertRaises(ValidationError):
+                AutoregressiveConfig(**settings, rope_theta=theta)
+
     def test_model_types(self) -> None:
         """Require a known model tag and validate only its own options."""
         path = Path(__file__).resolve().parents[1] / "configs/tiny.json"

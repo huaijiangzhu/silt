@@ -11,6 +11,11 @@ for a 1,280-token smoke test. The mixed preset uses width 128, BF16 on CUDA,
 FP32 and run SDPA independently on each segment. To try the mixed preset
 locally, set `precision` to `"fp32"` in a copy.
 
+The mixed preset uses rotary position embeddings with `model.rope_theta`
+set to 10,000. To run the absolute-position baseline, change
+`model.position_embedding` to `"learned"` and remove `model.rope_theta`.
+Presets without an explicit position encoding default to learned positions.
+
 Include the source named in `source_weights` when selecting mixed data.
 See [sampling](../src/silt/data/AGENTS.md) and
 [tokenizer settings](../src/silt/tokenizers/AGENTS.md).
