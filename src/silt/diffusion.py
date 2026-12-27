@@ -4,7 +4,7 @@ import torch
 from torch.nn import functional as F
 
 from silt.data import PackedBatch
-from silt.data.masking import prepare_denoising_batch
+from silt.data.diffusion import prepare_denoising_batch
 from silt.models import DiffusionModel
 
 

@@ -12,6 +12,8 @@
 !/src/silt/inference/*.py
 !/src/silt/data/
 !/src/silt/data/*.py
+!/src/silt/data/diffusion/
+!/src/silt/data/diffusion/*.py
 !/src/silt/models/
 !/src/silt/models/*.py
 !/src/silt/tokenizers/

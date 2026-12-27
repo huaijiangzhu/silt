@@ -42,13 +42,13 @@ one EOS target and that no target crosses a sample boundary.
 
 ## Mixed block batches
 
-`pack_mixed_blocks` in `blocks.py` maps each original target to one
+`pack_mixed_blocks` in `diffusion/blocks.py` maps each original target to one
 prediction slot. Width 1 keeps the shifted input stream. Larger widths
 pack the conditioning token (BOS or carry), clean prefix copies and
 masked blocks. Never borrow text from another sample to fill a tail.
 See [block attention](../models/AGENTS.md#block-diffusion).
 
-`prepare_denoising_batch` in `masking.py` draws noise only for real
+`prepare_denoising_batch` in `diffusion/masking.py` draws noise only for real
 diffusion targets. A partial block with one token still uses its sampled
 width. Only width 1 receives AR supervision. Keep the prediction slots,
 labels and weights in identical order. See `tests/test_masking.py`.

@@ -5,8 +5,12 @@ from dataclasses import dataclass
 import torch
 
 from silt.config import MixedBlockDiffusionConfig
-from silt.data.blocks import BlockPacking, pack_mixed_blocks, sample_block_sizes
 from silt.data.collator import PackedBatch
+from silt.data.diffusion.blocks import (
+    BlockPacking,
+    pack_mixed_blocks,
+    sample_block_sizes,
+)
 
 
 @dataclass(frozen=True)

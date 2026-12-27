@@ -8,7 +8,7 @@ from torch.nn import functional as F
 
 from silt.config import AutoregressiveConfig, ModelSettings
 from silt.data import SequencePacking
-from silt.data.blocks import BlockPacking
+from silt.data.diffusion import BlockPacking
 from silt.models.rotary_position_embedding import apply_rope
 
 

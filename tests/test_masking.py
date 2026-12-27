@@ -7,7 +7,7 @@ import torch
 
 from silt.config import MixedBlockDiffusionConfig
 from silt.data import collate_packed_batch
-from silt.data.masking import (
+from silt.data.diffusion.masking import (
     prepare_denoising_batch,
     sample_timestep_mask,
 )
@@ -49,11 +49,11 @@ class MaskingTest(unittest.TestCase):
         # first diffusion block. Only the second token remains visible.
         with (
             patch(
-                "silt.data.masking.sample_block_sizes",
+                "silt.data.diffusion.masking.sample_block_sizes",
                 return_value=torch.tensor([1, 4]),
             ),
             patch(
-                "silt.data.masking.sample_timesteps",
+                "silt.data.diffusion.masking.sample_timesteps",
                 return_value=torch.tensor([0.5, 1.0]),
             ),
         ):

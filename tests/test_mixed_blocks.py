@@ -10,7 +10,7 @@ from torch.nn import functional as F
 
 from silt.config import AutoregressiveConfig, MixedBlockDiffusionConfig, TrainingConfig
 from silt.data import collate_packed_batch
-from silt.data.blocks import pack_mixed_blocks, sample_block_sizes
+from silt.data.diffusion.blocks import pack_mixed_blocks, sample_block_sizes
 from silt.diffusion import denoising_loss
 from silt.inference.diffusion import denoise
 from silt.models import AutoregressiveModel, DiffusionModel
@@ -118,7 +118,8 @@ class MixedBlocksTest(unittest.TestCase):
         rng = torch.Generator()
         before = rng.get_state()
         with patch(
-            "silt.data.masking.sample_block_sizes", return_value=torch.tensor([1, 1])
+            "silt.data.diffusion.masking.sample_block_sizes",
+            return_value=torch.tensor([1, 1]),
         ):
             actual = denoising_loss(model, batch, rng)
         torch.testing.assert_close(rng.get_state(), before)
@@ -138,11 +139,12 @@ class MixedBlocksTest(unittest.TestCase):
             model.lm_head.weight.zero_()
         with (
             patch(
-                "silt.data.masking.sample_block_sizes",
+                "silt.data.diffusion.masking.sample_block_sizes",
                 return_value=torch.tensor([1, 4, 8]),
             ),
             patch(
-                "silt.data.masking.sample_timesteps", return_value=torch.ones(3)
+                "silt.data.diffusion.masking.sample_timesteps",
+                return_value=torch.ones(3),
             ) as draw,
         ):
             value = denoising_loss(model, batch, torch.Generator())
@@ -157,11 +159,11 @@ class MixedBlocksTest(unittest.TestCase):
         batch = collate_packed_batch([sample, ar_sample, torch.tensor([1, 2])])
         with (
             patch(
-                "silt.data.masking.sample_block_sizes",
+                "silt.data.diffusion.masking.sample_block_sizes",
                 return_value=torch.tensor([4, 1, 4]),
             ),
             patch(
-                "silt.data.masking.sample_timesteps",
+                "silt.data.diffusion.masking.sample_timesteps",
                 return_value=torch.tensor([0.5, 1.0, 1e-6]),
             ),
         ):
@@ -190,7 +192,7 @@ class MixedBlocksTest(unittest.TestCase):
         """Only training samples widths. Generation keeps BOS outside its output."""
         model = DiffusionModel(config(), vocab_size=264).eval()
         batch = collate_packed_batch([torch.tensor([1, 260, 261, 2])])
-        with patch("silt.data.masking.sample_block_sizes") as draw:
+        with patch("silt.data.diffusion.masking.sample_block_sizes") as draw:
             loss = denoising_loss(model, batch, torch.Generator())
             draw.assert_not_called()
         self.assertTrue(torch.isfinite(loss))

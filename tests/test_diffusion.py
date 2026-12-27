@@ -46,7 +46,8 @@ class DiffusionTest(unittest.TestCase):
         model = make_model()
         batch = collate_packed_batch([torch.tensor([1, 260, 2])])
         with patch(
-            "silt.data.masking.sample_timesteps", return_value=torch.tensor([1e-6])
+            "silt.data.diffusion.masking.sample_timesteps",
+            return_value=torch.tensor([1e-6]),
         ):
             loss = denoising_loss(model, batch, torch.Generator().manual_seed(0))
         self.assertEqual(loss.item(), 0)

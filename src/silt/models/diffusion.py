@@ -7,7 +7,7 @@ import torch
 from torch import nn
 
 from silt.config import MixedBlockDiffusionConfig
-from silt.data.blocks import BlockPacking
+from silt.data.diffusion import BlockPacking
 from silt.models.initialization import build_lm_head, initialize_weights
 from silt.models.transformer import Transformer
 
