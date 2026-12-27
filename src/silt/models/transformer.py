@@ -34,12 +34,16 @@ class TransformerBlock(nn.Module):
 
 
 class Transformer(nn.Module):
-    """Add positions to input embeddings and return one hidden state per token."""
+    """Add learned positions here or apply rotary positions inside attention."""
 
     def __init__(self, config: ModelConfig, *, causal: bool) -> None:
-        """Construct the position table, attention stack and final layer norm."""
+        """Construct the optional position table, attention stack and final norm."""
         super().__init__()
-        self.position_embedding = nn.Embedding(config.context_length, config.n_embd)
+        self.position_embedding = (
+            nn.Embedding(config.context_length, config.n_embd)
+            if config.position_embedding == "learned"
+            else None
+        )
         self.drop = nn.Dropout(config.dropout)
         self.blocks = nn.ModuleList(
             TransformerBlock(config, causal=causal) for _ in range(config.n_layer)
@@ -55,18 +59,20 @@ class Transformer(nn.Module):
                 raise ValueError(
                     "Expected nonempty [batch, sequence, width] embeddings"
                 )
-            positions = torch.arange(
-                input_embeddings.size(1), device=input_embeddings.device
-            )
-        else:
-            positions = packing.position_ids
-            if (
-                input_embeddings.ndim != 2
-                or input_embeddings.shape[:-1] != positions.shape
-            ):
-                raise ValueError("Expected one packed embedding per position")
+        elif (
+            input_embeddings.ndim != 2
+            or input_embeddings.shape[:-1] != packing.position_ids.shape
+        ):
+            raise ValueError("Expected one packed embedding per position")
 
-        hidden_states = self.drop(input_embeddings + self.position_embedding(positions))
+        if self.position_embedding is not None:
+            positions = (
+                torch.arange(input_embeddings.size(1), device=input_embeddings.device)
+                if packing is None
+                else packing.position_ids
+            )
+            input_embeddings = input_embeddings + self.position_embedding(positions)
+        hidden_states = self.drop(input_embeddings)
         for block in self.blocks:
             hidden_states = block(hidden_states, packing)
         return self.norm(hidden_states)

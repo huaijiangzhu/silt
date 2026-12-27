@@ -22,6 +22,14 @@ training use FP32 with separate SDPA calls per segment. Keep attention
 probability dropout at zero for parity with CUDA varlen. Embedding, projection
 and MLP dropout remain configurable.
 
+## Position embeddings
+
+Learned positions are added once to the input embeddings. With RoPE, omit
+that table and rotate adjacent channel pairs in the queries and keys of
+every head before attention. Leave values unchanged. Packed training uses
+sample-local position IDs. Each generation row starts at zero. Rebuild
+the sine and cosine tables from the saved configuration on load.
+
 ## Weight tying
 
 `model.tie_word_embeddings` defaults to `true`.
