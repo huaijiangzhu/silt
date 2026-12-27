@@ -4,8 +4,11 @@ import unittest
 import torch
 
 from silt.config import AutoregressiveConfig
-from silt.models import AutoregressiveModel
-from silt.models.rotary_position_embedding import RotaryPositionEmbeddingLayer
+from silt.models import AutoregressiveModel, FullAttention
+from silt.models.rotary_position_embedding import (
+    RotaryPositionEmbedding,
+    apply_rope,
+)
 
 
 class RotaryPositionEmbeddingTest(unittest.TestCase):
@@ -13,26 +16,37 @@ class RotaryPositionEmbeddingTest(unittest.TestCase):
 
     def test_query_key_angles(self) -> None:
         """At position one, rotate the two channel pairs by 1 and 0.01 radians."""
-        rotary_position_embedding = RotaryPositionEmbeddingLayer(
+        rotary_position_embedding = RotaryPositionEmbedding(
             head_dim=4, context_length=2, theta=10_000
         )
-        projections = (
-            torch.tensor([[1.0, 0, 1, 0], [0, 1, 0, 1], [1, 2, 3, 4]])
-            .view(1, 1, 3, 1, 4)
-            .expand(1, 2, 3, 1, 4)
+        queries = (
+            torch.tensor([[1.0, 0, 1, 0], [0, 1, 0, 1]])
+            .view(1, 1, 2, 4)
+            .expand(1, 2, 2, 4)
         )
-        rope = rotary_position_embedding(torch.arange(2))
-        rotated = rope.rotate_queries_and_keys(projections)
-        torch.testing.assert_close(rotated[:, 0], projections[:, 0])
-        torch.testing.assert_close(rotated[:, :, 2], projections[:, :, 2])
+        rotations = rotary_position_embedding(torch.arange(2))
+        rotated = apply_rope(queries, rotations)
+        torch.testing.assert_close(rotated[:, 0], queries[:, 0])
         expected = torch.tensor(
             [
                 [math.cos(1), math.sin(1), math.cos(0.01), math.sin(0.01)],
                 [-math.sin(1), math.cos(1), -math.sin(0.01), math.cos(0.01)],
             ]
         )
-        torch.testing.assert_close(rotated[0, 1, :2, 0], expected)
+        torch.testing.assert_close(rotated[0, 1], expected)
+        self.assertIn("rotations", dict(rotary_position_embedding.named_buffers()))
         self.assertFalse(rotary_position_embedding.state_dict())
+
+    def test_attention_rotates_only_queries_and_keys(self) -> None:
+        """Identical values must yield identical outputs at every position."""
+        config = AutoregressiveConfig(
+            n_layer=1, n_head=1, n_embd=4, context_length=3, dropout=0
+        )
+        attention = FullAttention(config, causal=True)
+        rotations = RotaryPositionEmbedding(4, 3, theta=10_000)(torch.arange(3))
+        inputs = torch.ones(1, 3, 4)
+        outputs = attention(inputs, rotations)
+        torch.testing.assert_close(outputs, outputs[:, :1].expand_as(outputs))
 
     def test_configured_frequencies(self) -> None:
         """Look up rotations once for all layers using the configured frequency base."""
@@ -55,27 +69,25 @@ class RotaryPositionEmbeddingTest(unittest.TestCase):
         self.assertEqual(len(calls), 1)
 
         # Check the configured angles through the public operation.
-        qkv = torch.zeros(1, 3, 3, 2, 4)
-        qkv[..., ::2] = 1
-        rotated = calls[0].rotate_queries_and_keys(qkv)
+        queries = torch.zeros(1, 3, 2, 4)
+        queries[..., ::2] = 1
+        rotated = apply_rope(queries, calls[0])
         expected = torch.tensor([math.sin(1), math.sin(0.1)])
-        torch.testing.assert_close(rotated[0, 1, 0, 0, 1::2], expected)
+        torch.testing.assert_close(rotated[0, 1, 0, 1::2], expected)
         with self.assertRaisesRegex(ValueError, "context_length"):
             model(torch.ones(1, 9, dtype=torch.long))
 
     def test_packed_positions(self) -> None:
         """Restart angles for each sample and preserve the projection dtype."""
-        rotary_position_embedding = RotaryPositionEmbeddingLayer(
+        rotary_position_embedding = RotaryPositionEmbedding(
             head_dim=8, context_length=3, theta=100
         )
-        projections = torch.randn(5, 3, 2, 8, dtype=torch.bfloat16)
-        rope = rotary_position_embedding(torch.tensor([0, 1, 2, 0, 1]))
-        packed = rope.rotate_queries_and_keys(projections)
+        projections = torch.randn(5, 2, 8, dtype=torch.bfloat16)
+        rotations = rotary_position_embedding(torch.tensor([0, 1, 2, 0, 1]))
+        packed = apply_rope(projections, rotations)
         expected = torch.cat(
             [
-                rotary_position_embedding(
-                    torch.arange(len(seq))
-                ).rotate_queries_and_keys(seq)
+                apply_rope(seq, rotary_position_embedding(torch.arange(len(seq))))
                 for seq in projections.split([3, 2])
             ]
         )

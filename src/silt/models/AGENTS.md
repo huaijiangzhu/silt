@@ -25,10 +25,10 @@ and MLP dropout remain configurable.
 ## Rotary position embeddings
 
 Call `self.rotary_position_embedding(position_ids)` once per Transformer pass.
-Share the resulting `RotaryPositionEmbedding` across layers. Packed samples
-and generation rows each start at position zero. Call
-`rope.rotate_queries_and_keys(qkv)` before attention. Keep the rotation math
-and precomputed tables in `rotary_position_embedding.py`. Rebuild the tables
+Share the resulting complex tensor across layers. Packed samples and generation
+rows each start at position zero. Apply `apply_rope` to queries and keys only.
+Keep the rotation math and nonpersistent buffer in
+`rotary_position_embedding.py`. Rebuild the table
 from `model.rope_theta` on load. Checkpoints with a learned position table
 are incompatible.
 
