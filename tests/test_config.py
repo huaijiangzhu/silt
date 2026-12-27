@@ -4,7 +4,13 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from silt.config import AutoregressiveConfig, DiffusionConfig, TrainingConfig
+from silt.config import (
+    AutoregressiveConfig,
+    DiffusionConfig,
+    LearnedPositionConfig,
+    RoPEConfig,
+    TrainingConfig,
+)
 
 
 class ConfigTest(unittest.TestCase):
@@ -37,14 +43,14 @@ class ConfigTest(unittest.TestCase):
         config = AutoregressiveConfig(
             n_layer=1, n_head=2, n_embd=6, context_length=8, dropout=0
         )
-        self.assertEqual(config.position_embedding, "learned")
+        self.assertIsInstance(config.position_embedding, LearnedPositionConfig)
         with self.assertRaisesRegex(ValidationError, "even attention head"):
             AutoregressiveConfig.model_validate(
-                {**config.model_dump(), "position_embedding": "rope"}
+                {**config.model_dump(), "position_embedding": {"type": "rope"}}
             )
 
-    def test_rope_theta(self) -> None:
-        """Resolve the base for older runs and catch unused or invalid settings."""
+    def test_position_embedding_config(self) -> None:
+        """Only RoPE accepts a frequency base, which must be a finite number above one."""
         settings = {
             "n_layer": 1,
             "n_head": 2,
@@ -52,13 +58,25 @@ class ConfigTest(unittest.TestCase):
             "context_length": 8,
             "dropout": 0,
         }
-        with self.assertRaisesRegex(ValidationError, "rope_theta"):
-            AutoregressiveConfig(**settings, rope_theta=100)
-        settings["position_embedding"] = "rope"
-        self.assertEqual(AutoregressiveConfig(**settings).rope_theta, 10_000)
-        for theta in (-1, 0, 1, float("inf"), float("nan")):
-            with self.assertRaises(ValidationError):
-                AutoregressiveConfig(**settings, rope_theta=theta)
+        config = AutoregressiveConfig.model_validate(
+            {**settings, "position_embedding": {"type": "rope"}}
+        )
+        self.assertEqual(config.position_embedding, RoPEConfig(theta=10_000))
+        invalid = [
+            {"type": "learned", "theta": 100},
+            {"type": "unknown"},
+            {"type": "rope", "theta": None},
+            {"type": "rope", "theta": "100"},
+            {"type": "rope", "theta": 0},
+            {"type": "rope", "theta": 1},
+            {"type": "rope", "theta": float("inf")},
+            {"type": "rope", "theta": float("nan")},
+        ]
+        for positions in invalid:
+            with self.subTest(positions=positions), self.assertRaises(ValidationError):
+                AutoregressiveConfig.model_validate(
+                    {**settings, "position_embedding": positions}
+                )
 
     def test_model_types(self) -> None:
         """Require a known model tag and validate only its own options."""

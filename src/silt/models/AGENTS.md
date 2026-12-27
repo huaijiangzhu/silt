@@ -24,11 +24,12 @@ and MLP dropout remain configurable.
 
 ## Position embeddings
 
-Learned positions are added once to the input embeddings. With RoPE, omit
-that table and rotate adjacent channel pairs in the queries and keys of
-every head before attention. Leave values unchanged. Packed training uses
-sample-local position IDs. Each generation row starts at zero. Rebuild
-the sine and cosine tables from the saved configuration on load.
+Resolve `positions` once in the Transformer and reuse it across layers.
+For packed inputs use the sample-local position IDs. Each generation row
+starts at zero. Learned positions add vectors to the input before dropout.
+RoPE rotates adjacent channel pairs in queries and keys before attention
+and leaves values unchanged. Rebuild the sine and cosine tables from the
+saved configuration on load.
 
 ## Weight tying
 

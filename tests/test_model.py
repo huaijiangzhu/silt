@@ -1,14 +1,18 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Literal
 
 import torch
 from safetensors.torch import load_file
 
 from benchmarks.attention import check_parity
 from silt.checkpoint import load_checkpoint, save_checkpoint
-from silt.config import AutoregressiveConfig
+from silt.config import (
+    AutoregressiveConfig,
+    LearnedPositionConfig,
+    PositionEmbeddingConfig,
+    RoPEConfig,
+)
 from silt.data import collate_packed_batch
 from silt.models import AutoregressiveModel, Transformer
 from silt.tokenizers import SpecialToken
@@ -133,11 +137,11 @@ class AutoregressiveModelTest(unittest.TestCase):
 
     def test_packed_gradients(self) -> None:
         """Check both position encodings with unequal segments and a one-token tail."""
-        for positions in ("learned", "rope"):
+        for positions in (LearnedPositionConfig(), RoPEConfig()):
             with self.subTest(position_embedding=positions):
                 self.check_packed_gradients(positions)
 
-    def check_packed_gradients(self, positions: Literal["learned", "rope"]) -> None:
+    def check_packed_gradients(self, positions: PositionEmbeddingConfig) -> None:
         """Compare packed training, padded SDPA and prefix generation."""
         config = AutoregressiveConfig(
             n_layer=2,
@@ -150,7 +154,8 @@ class AutoregressiveModelTest(unittest.TestCase):
         samples = [torch.tensor(s) for s in ([1, 4, 2], [1, 5, 6, 7, 2], [8, 2])]
         model = AutoregressiveModel(config, vocab_size=16)
         self.assertEqual(
-            model.transformer.position_embedding is None, positions == "rope"
+            "transformer.position_embedding.weight" in model.state_dict(),
+            isinstance(positions, LearnedPositionConfig),
         )
         rows = torch.tensor([[1, 4, 5], [1, 6, 7]])
         torch.testing.assert_close(

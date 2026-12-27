@@ -6,6 +6,7 @@ from torch import nn
 from silt.config import ModelConfig
 from silt.data import SequencePacking
 from silt.models.attention import FullAttention
+from silt.models.positions import Positions, build_position_embedding
 
 
 class TransformerBlock(nn.Module):
@@ -26,24 +27,25 @@ class TransformerBlock(nn.Module):
         )
 
     def forward(
-        self, x: torch.Tensor, packing: SequencePacking | None = None
+        self,
+        x: torch.Tensor,
+        packing: SequencePacking | None = None,
+        *,
+        positions: Positions,
     ) -> torch.Tensor:
         """Apply both residual updates."""
-        x = x + self.attn(self.ln1(x), packing)
+        x = x + self.attn(self.ln1(x), packing, positions=positions)
         return x + self.mlp(self.ln2(x))
 
 
 class Transformer(nn.Module):
-    """Add learned positions here or apply rotary positions inside attention."""
+    """Resolve the positions once and share them across the Transformer stack."""
 
     def __init__(self, config: ModelConfig, *, causal: bool) -> None:
-        """Construct the optional position table, attention stack and final norm."""
+        """Construct one position embedding for the whole stack."""
         super().__init__()
-        self.position_embedding = (
-            nn.Embedding(config.context_length, config.n_embd)
-            if config.position_embedding == "learned"
-            else None
-        )
+        self.context_length = config.context_length
+        self.position_embedding = build_position_embedding(config)
         self.drop = nn.Dropout(config.dropout)
         self.blocks = nn.ModuleList(
             TransformerBlock(config, causal=causal) for _ in range(config.n_layer)
@@ -59,20 +61,21 @@ class Transformer(nn.Module):
                 raise ValueError(
                     "Expected nonempty [batch, sequence, width] embeddings"
                 )
-        elif (
-            input_embeddings.ndim != 2
-            or input_embeddings.shape[:-1] != packing.position_ids.shape
-        ):
-            raise ValueError("Expected one packed embedding per position")
-
-        if self.position_embedding is not None:
-            positions = (
-                torch.arange(input_embeddings.size(1), device=input_embeddings.device)
-                if packing is None
-                else packing.position_ids
+            if input_embeddings.size(1) > self.context_length:
+                raise ValueError("Sequence exceeds context_length")
+            position_ids = torch.arange(
+                input_embeddings.size(1), device=input_embeddings.device
             )
-            input_embeddings = input_embeddings + self.position_embedding(positions)
-        hidden_states = self.drop(input_embeddings)
+        else:
+            position_ids = packing.position_ids
+            if (
+                input_embeddings.ndim != 2
+                or input_embeddings.shape[:-1] != position_ids.shape
+            ):
+                raise ValueError("Expected one packed embedding per position")
+
+        positions = self.position_embedding(position_ids)
+        hidden_states = self.drop(positions.apply_to_inputs(input_embeddings))
         for block in self.blocks:
-            hidden_states = block(hidden_states, packing)
+            hidden_states = block(hidden_states, packing, positions=positions)
         return self.norm(hidden_states)
