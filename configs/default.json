@@ -12,7 +12,7 @@
     "n_embd": 64,
     "dropout": 0.1,
     "context_length": 256,
-    "position_embedding": {"type": "learned"},
+    "rope_theta": 10000,
     "tie_word_embeddings": true,
     "attention_dropout": 0.0
   },

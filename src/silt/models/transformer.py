@@ -5,8 +5,7 @@ from torch import nn
 
 from silt.config import ModelConfig
 from silt.data import SequencePacking
-from silt.models.attention import FullAttention
-from silt.models.positions import Positions, build_position_embedding
+from silt.models.attention import FullAttention, RotaryEmbedding
 
 
 class TransformerBlock(nn.Module):
@@ -29,23 +28,27 @@ class TransformerBlock(nn.Module):
     def forward(
         self,
         x: torch.Tensor,
+        cos: torch.Tensor,
+        sin: torch.Tensor,
         packing: SequencePacking | None = None,
-        *,
-        positions: Positions,
     ) -> torch.Tensor:
         """Apply both residual updates."""
-        x = x + self.attn(self.ln1(x), packing, positions=positions)
+        x = x + self.attn(self.ln1(x), cos, sin, packing)
         return x + self.mlp(self.ln2(x))
 
 
 class Transformer(nn.Module):
-    """Resolve the positions once and share them across the Transformer stack."""
+    """Share one set of rotary embeddings across all attention layers."""
 
     def __init__(self, config: ModelConfig, *, causal: bool) -> None:
-        """Construct one position embedding for the whole stack."""
+        """Build the rotary cache, Transformer blocks and final normalization."""
         super().__init__()
         self.context_length = config.context_length
-        self.position_embedding = build_position_embedding(config)
+        self.rotary_embedding = RotaryEmbedding(
+            config.n_embd // config.n_head,
+            config.context_length,
+            theta=config.rope_theta,
+        )
         self.drop = nn.Dropout(config.dropout)
         self.blocks = nn.ModuleList(
             TransformerBlock(config, causal=causal) for _ in range(config.n_layer)
@@ -74,8 +77,8 @@ class Transformer(nn.Module):
             ):
                 raise ValueError("Expected one packed embedding per position")
 
-        positions = self.position_embedding(position_ids)
-        hidden_states = self.drop(positions.apply_to_inputs(input_embeddings))
+        cos, sin = self.rotary_embedding(position_ids)
+        hidden_states = self.drop(input_embeddings)
         for block in self.blocks:
-            hidden_states = block(hidden_states, packing, positions=positions)
+            hidden_states = block(hidden_states, cos, sin, packing)
         return self.norm(hidden_states)

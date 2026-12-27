@@ -11,10 +11,9 @@ for a 1,280-token smoke test. The mixed preset uses width 128, BF16 on CUDA,
 FP32 and run SDPA independently on each segment. To try the mixed preset
 locally, set `precision` to `"fp32"` in a copy.
 
-The mixed preset uses `"position_embedding": {"type": "rope", "theta": 10000}`
-under `model`. Omitting `theta` uses 10,000. Use `{"type": "learned"}` for
-learned absolute positions, the default when `position_embedding` is omitted.
-Only RoPE accepts `theta`.
+All models use rotary position embeddings. Set `model.rope_theta` to a finite
+number greater than one (default 10,000). Each attention head must have an
+even number of channels.
 
 Include the source named in `source_weights` when selecting mixed data.
 See [sampling](../src/silt/data/AGENTS.md) and

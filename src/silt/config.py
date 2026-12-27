@@ -13,26 +13,6 @@ from pydantic import (
 )
 
 
-class LearnedPositionConfig(BaseModel):
-    """Learn an embedding for each absolute position."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True)
-    type: Literal["learned"] = "learned"
-
-
-class RoPEConfig(BaseModel):
-    """Set the frequency base for rotary query and key embeddings."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
-    type: Literal["rope"] = "rope"
-    theta: float = Field(default=10_000.0, gt=1, strict=True)
-
-
-PositionEmbeddingConfig = Annotated[
-    LearnedPositionConfig | RoPEConfig, Field(discriminator="type")
-]
-
-
 class ModelConfig(BaseModel):
     """Share Transformer settings across model families."""
 
@@ -44,19 +24,14 @@ class ModelConfig(BaseModel):
     tie_word_embeddings: StrictBool = True
     attention_dropout: Literal[0.0] = 0.0
     context_length: PositiveInt
-    position_embedding: PositionEmbeddingConfig = Field(
-        default_factory=LearnedPositionConfig
-    )
+    rope_theta: float = Field(default=10_000.0, gt=1, strict=True)
 
     @model_validator(mode="after")
     def validate_heads(self) -> Self:
         """Split heads evenly and keep rotary channel pairs within each head."""
         if self.n_embd % self.n_head:
             raise ValueError("n_embd must be divisible by n_head")
-        if (
-            isinstance(self.position_embedding, RoPEConfig)
-            and (self.n_embd // self.n_head) % 2
-        ):
+        if (self.n_embd // self.n_head) % 2:
             raise ValueError("RoPE requires an even attention head dimension")
         return self
 

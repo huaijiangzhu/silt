@@ -15,21 +15,21 @@ tensor to `model(input_ids)`. Generation calls `model.next_token_logits(input_id
 to project just the final position of each row. `Transformer` returns contextual
 hidden states. `AutoregressiveModel.lm_head` projects them to vocabulary logits.
 Save token and noise embeddings at the model root.
-Position embeddings, blocks and final normalization stay under `transformer.`.
+Transformer blocks and final normalization stay under `transformer.`.
 
 Generation uses batched causal SDPA on equal-length prefixes. CPU and MPS
 training use FP32 with separate SDPA calls per segment. Keep attention
 probability dropout at zero for parity with CUDA varlen. Embedding, projection
 and MLP dropout remain configurable.
 
-## Position embeddings
+## Rotary position embeddings
 
-Resolve `positions` once in the Transformer and reuse it across layers.
-For packed inputs use the sample-local position IDs. Each generation row
-starts at zero. Learned positions add vectors to the input before dropout.
-RoPE rotates adjacent channel pairs in queries and keys before attention
-and leaves values unchanged. Rebuild the sine and cosine tables from the
-saved configuration on load.
+Look up the RoPE cosine and sine tables once per Transformer pass and share
+them across layers. Use sample-local position IDs for packed inputs. Each
+generation row starts at zero. Rotate adjacent channel pairs of Q and K in
+each head before attention. Leave V unchanged. Rebuild the tables from
+`model.rope_theta` on load. Checkpoints with a learned position table are
+incompatible.
 
 ## Weight tying
 

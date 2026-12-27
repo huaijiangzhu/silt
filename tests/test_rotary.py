@@ -3,27 +3,13 @@ import unittest
 
 import torch
 
-from silt.config import AutoregressiveConfig, RoPEConfig
+from silt.config import AutoregressiveConfig
 from silt.models import AutoregressiveModel
-from silt.models.positions import AbsolutePositionEmbedding, RotaryEmbedding
+from silt.models.attention import RotaryEmbedding, apply_rotary_embedding
 
 
-class PositionEmbeddingTest(unittest.TestCase):
-    """Check rotations independently of the attention implementation."""
-
-    def test_injection_points(self) -> None:
-        """Absolute positions change only inputs. RoPE leaves inputs untouched."""
-        indices = torch.arange(3)
-        inputs = torch.randn(2, 3, 8)
-        projections = torch.randn(2, 3, 3, 2, 4)
-        table = AbsolutePositionEmbedding(8, 8)
-        absolute = table(indices)
-        torch.testing.assert_close(
-            absolute.apply_to_inputs(inputs), inputs + table.weight[:3]
-        )
-        self.assertIs(absolute.apply_to_qkv(projections), projections)
-        rotary = RotaryEmbedding(4, 8, theta=10_000)(indices)
-        self.assertIs(rotary.apply_to_inputs(inputs), inputs)
+class RotaryEmbeddingTest(unittest.TestCase):
+    """Check rotation angles and shared position lookups."""
 
     def test_query_key_angles(self) -> None:
         """At position one, rotate the two channel pairs by 1 and 0.01 radians."""
@@ -33,7 +19,8 @@ class PositionEmbeddingTest(unittest.TestCase):
             .view(1, 1, 3, 1, 4)
             .expand(1, 2, 3, 1, 4)
         )
-        rotated = rotary(torch.arange(2)).apply_to_qkv(projections)
+        cos, sin = rotary(torch.arange(2))
+        rotated = apply_rotary_embedding(projections, cos, sin)
         torch.testing.assert_close(rotated[:, 0], projections[:, 0])
         torch.testing.assert_close(rotated[:, :, 2], projections[:, :, 2])
         expected = torch.tensor(
@@ -53,17 +40,15 @@ class PositionEmbeddingTest(unittest.TestCase):
             n_embd=8,
             context_length=8,
             dropout=0,
-            position_embedding=RoPEConfig(theta=100),
+            rope_theta=100,
         )
         restored = AutoregressiveConfig.model_validate_json(config.model_dump_json())
         model = AutoregressiveModel(restored, vocab_size=16)
         expected = torch.tensor([math.sin(1), math.sin(0.1)])
-        positions = model.transformer.position_embedding
-        torch.testing.assert_close(positions.sin[1, 0, 0], expected)
+        rotary = model.transformer.rotary_embedding
+        torch.testing.assert_close(rotary.sin[1, 0, 0], expected)
         calls = []
-        positions.register_forward_hook(
-            lambda module, args, result: calls.append(args[0])
-        )
+        rotary.register_forward_hook(lambda module, args, result: calls.append(args[0]))
         model(torch.tensor([[1, 4, 5]]))
         self.assertEqual(len(calls), 1)
         torch.testing.assert_close(calls[0], torch.arange(3))
@@ -74,10 +59,11 @@ class PositionEmbeddingTest(unittest.TestCase):
         """Restart angles for each sample and preserve the projection dtype."""
         rotary = RotaryEmbedding(head_dim=8, context_length=3, theta=100)
         projections = torch.randn(5, 3, 2, 8, dtype=torch.bfloat16)
-        packed = rotary(torch.tensor([0, 1, 2, 0, 1])).apply_to_qkv(projections)
+        cos, sin = rotary(torch.tensor([0, 1, 2, 0, 1]))
+        packed = apply_rotary_embedding(projections, cos, sin)
         expected = torch.cat(
             [
-                rotary(torch.arange(len(seq))).apply_to_qkv(seq)
+                apply_rotary_embedding(seq, *rotary(torch.arange(len(seq))))
                 for seq in projections.split([3, 2])
             ]
         )
