@@ -65,12 +65,12 @@ def load_training_data(
         )
         streams[name] = pack_sequences(
             documents,
-            sequence_length=config.sequence_length,
+            context_length=config.model.context_length,
             max_targets_per_sample=max_targets,
         )
     mixture = mix_datasets(
         streams,
-        weights=config.source_weights,
+        weights=config.token_mixture,
         rng=torch.Generator().manual_seed(config.seed + 1),
     )
     training_batches = create_dataloader(

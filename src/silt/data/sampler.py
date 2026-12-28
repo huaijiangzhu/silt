@@ -1,4 +1,4 @@
-"""Draw documents within a source and mix equal-length sequences across sources."""
+"""Sample documents within each source and interleave the resulting streams."""
 
 from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
@@ -49,7 +49,7 @@ def mix_datasets[T](
     )
     if not torch.isfinite(relative).all() or (relative <= 0).any():
         raise ValueError("Source weights must be positive and finite")
-    # Batch the source draws without pulling any sequences ahead of time.
+    # Batch the source draws without reading ahead from any stream.
     draws_per_call = 1024
     while True:
         choices = torch.multinomial(

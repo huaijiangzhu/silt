@@ -21,7 +21,7 @@ class TrainingDataTest(unittest.TestCase):
     def test_sampling_only_changes_training_batches(self) -> None:
         """Fit BPE before sampling and keep duplicates together across sources."""
         config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
-        config.source_weights = {"second": 1e-30}
+        config.token_mixture = {"second": 1e-30}
         # Seed 42 holds out "a" from the three distinct texts.
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "documents.lance"
@@ -73,8 +73,7 @@ class TrainingDataTest(unittest.TestCase):
             ).model_dump()
             base.update(
                 validation_fraction=0.2,
-                source_weights={"a": 3, "b": 7},
-                sequence_length=16,
+                token_mixture={"a": 3, "b": 7},
                 tokens_per_batch=64,
             )
             base["model"]["context_length"] = 16
@@ -95,6 +94,8 @@ class TrainingDataTest(unittest.TestCase):
                 for _ in range(32):
                     batch = next(data.training_batches)
                     history.append(batch.tokens_by_source)
+                    for count in batch.tokens_by_source.values():
+                        self.assertEqual(count % config.model.context_length, 0)
                     self.assertEqual(batch.target_ids.numel(), 64)
                     self.assertTrue((batch.packing.position_ids[::16] == 0).all())
                     self.assertLessEqual(

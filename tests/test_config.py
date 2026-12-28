@@ -37,10 +37,9 @@ class ConfigTest(unittest.TestCase):
         """Only shifted AR can predict a target from the last input position."""
         preset = json.loads(TINY_CONFIG_PATH.read_text())
         context = preset["model"]["context_length"]
-        preset["sequence_length"] = context - 1
-        preset["tokens_per_batch"] = context - 1
-        with self.assertRaisesRegex(ValidationError, "tokens_per_batch"):
-            TrainingConfig.model_validate(preset)
+        preset["tokens_per_batch"] = context
+        config = TrainingConfig.model_validate(preset)
+        self.assertEqual(config.model.max_targets_per_sample, context)
         preset["model"].update(
             type="mixed_block_diffusion",
             tokens_per_block=4,
@@ -48,19 +47,29 @@ class ConfigTest(unittest.TestCase):
         )
         config = TrainingConfig.model_validate(preset)
         self.assertEqual(config.model.max_targets_per_sample, context - 1)
-        preset["tokens_per_batch"] -= 1
-        with self.assertRaisesRegex(ValidationError, "tokens_per_batch"):
-            TrainingConfig.model_validate(preset)
 
-    def test_fixed_length_sequences(self) -> None:
-        """Every training batch must hold an integral number of sequences."""
+    def test_batch_size_tracks_model_context(self) -> None:
+        """Both objectives use the model context even when BOS takes one slot."""
         preset = json.loads(TINY_CONFIG_PATH.read_text())
-        preset.pop("sequence_length")
-        config = TrainingConfig.model_validate(preset)
-        self.assertEqual(config.sequence_length, config.model.context_length)
-        for length in (0, -1, 1.5, True, 17, 256):
-            with self.subTest(length=length), self.assertRaises(ValidationError):
-                TrainingConfig.model_validate({**preset, "sequence_length": length})
+        preset["model"]["context_length"] = 32
+        for objective in (
+            {"type": "autoregressive"},
+            {
+                "type": "mixed_block_diffusion",
+                "tokens_per_block": 4,
+                "training_block_sizes": [1, 4],
+            },
+        ):
+            preset["model"].update(objective)
+            with self.subTest(objective=objective["type"]):
+                TrainingConfig.model_validate({**preset, "tokens_per_batch": 96})
+                for budget in (31, 33, 95):
+                    with self.assertRaisesRegex(
+                        ValidationError, "model.context_length"
+                    ):
+                        TrainingConfig.model_validate(
+                            {**preset, "tokens_per_batch": budget}
+                        )
 
     def test_rotary_settings(self) -> None:
         """Require channel pairs within each head and a valid frequency base."""
@@ -113,15 +122,13 @@ class ConfigTest(unittest.TestCase):
         values = json.loads(TINY_CONFIG_PATH.read_text())
         config = TrainingConfig.model_validate(values)
         self.assertEqual(config.frequency_exponent, 0)
-        self.assertEqual(config.source_weights, {})
+        self.assertEqual(config.token_mixture, {})
         for value in (-0.1, 1.1):
             with self.assertRaises(ValidationError):
                 TrainingConfig.model_validate({**values, "frequency_exponent": value})
         weights = {"a": 3, "b": 7}
-        weighted = TrainingConfig.model_validate({**values, "source_weights": weights})
-        self.assertEqual(weighted.source_weights, weights)
+        weighted = TrainingConfig.model_validate({**values, "token_mixture": weights})
+        self.assertEqual(weighted.token_mixture, weights)
         for value in (0, -1, True, float("inf"), float("nan")):
             with self.assertRaises(ValidationError):
-                TrainingConfig.model_validate(
-                    {**values, "source_weights": {"a": value}}
-                )
+                TrainingConfig.model_validate({**values, "token_mixture": {"a": value}})

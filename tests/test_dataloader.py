@@ -54,10 +54,10 @@ class DataLoaderTest(unittest.TestCase):
                 dataset, max_targets_per_sample=4, tokens_per_batch=3
             )
 
-    def test_pack_across_documents_and_sequence_boundaries(self) -> None:
+    def test_pack_across_documents_and_context_boundaries(self) -> None:
         """The last target of a cut becomes the next segment's first input."""
         docs = [torch.tensor([1, 4, 2]), torch.tensor([1, 5, 6, 7, 8, 9, 2])]
-        packed = pack_sequences(docs, sequence_length=4, max_targets_per_sample=3)
+        packed = pack_sequences(docs, context_length=4, max_targets_per_sample=3)
         batches = create_dataloader((("a", row) for row in packed), tokens_per_batch=8)
         (batch,) = batches
         self.assertEqual(batch.input_ids.tolist(), [1, 4, 1, 5, 6, 7, 8, 9])
@@ -71,5 +71,5 @@ class DataLoaderTest(unittest.TestCase):
     def test_mismatched_source_lengths(self) -> None:
         """Unequal draws would bias the intended token ratio."""
         mixture = [("a", [torch.tensor([1, 2])]), ("b", [torch.tensor([1, 4, 2])])]
-        with self.assertRaisesRegex(ValueError, "equal-length"):
+        with self.assertRaisesRegex(ValueError, "same number of targets"):
             next(create_dataloader(mixture, tokens_per_batch=3))

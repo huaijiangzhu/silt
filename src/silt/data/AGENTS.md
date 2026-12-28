@@ -1,7 +1,7 @@
 # Documents and batches
 
 Keep the split deterministic for a fixed snapshot and seed. Fit the tokenizer
-before sampling so changing source weights leaves the vocabulary unchanged.
+before sampling so changing the token mixture leaves the vocabulary unchanged.
 
 The `silt.data` package in `src/silt/data/` handles documents, sampling and
 batching. Keep local files under the ignored `datasets/` directory. For an
@@ -28,21 +28,22 @@ Fit one shared Unicode BPE on all training texts before grouping by source.
    Count exact matches within this source's training split. With exponent 0.5
    each of 16 copies has a 1 in 4 chance of being kept. If a pass would be
    empty, draw one document according to the same probabilities.
-2. `pack_sequences` consumes exactly `sequence_length` next-token targets from
-   a source at a time. Keep filling across passes, including for tiny sources.
-   A sequence holds views of the original documents. Split at the remaining
+2. `pack_sequences` fills groups of exactly `model.context_length` targets
+   within each source. Keep filling across passes, including for tiny sources.
+   A group holds views of the original documents. Split at the remaining
    capacity and at the model's per-sample limit. Carry the last target into
    the next view as input. Never insert BOS or EOS at a cut.
-3. `mix_datasets` draws one source per sequence using positive relative
-   `source_weights`. Only sources with training texts participate. Unspecified
-   sources get weight 1. Only advance the chosen stream. Use a dedicated RNG
-   for the source choices and one RNG per source for document sampling.
-4. `create_dataloader` combines whole sequences up to `tokens_per_batch`.
-   `collate_packed_batch` shifts each view independently, then flattens
-   the batch. Each view restarts positions at zero and has its own attention
-   segment. There is no training padding or cross-document target.
+3. `mix_datasets` selects one source per group according to `token_mixture`.
+   Normalize weights across sources with training texts. Unspecified sources
+   get weight 1. Only advance the chosen stream. Use a dedicated RNG for
+   source selection and one RNG per source for document sampling.
+4. `create_dataloader` combines `tokens_per_batch / model.context_length`
+   groups without further cuts. `collate_packed_batch` shifts each view
+   independently, then flattens the batch. Each view restarts positions
+   at zero and has its own attention segment. There is no training padding
+   or cross-document target.
 
-The presets draw eight 256-target sequences for each 2,048-target update.
+The presets combine eight groups of 256 targets per 2,048-target update.
 With only the two configured sources selected, their expected target shares
 are 30% and 70%. Individual batches fluctuate. Adding sources changes the
 normalization. Small sources repeat more often for a given token budget.
@@ -53,7 +54,7 @@ shares. Counts refer to original targets before diffusion masking.
 
 Keep validation finite and in snapshot order per source. Split at the model's
 sample limit and greedily batch complete samples, including the partial tail.
-Do not resample, reweight, or split at training sequence boundaries. Test
+Do not resample, reweight, or split at training group boundaries. Test
 that every transition including EOS appears exactly once.
 
 ## Mixed block batches

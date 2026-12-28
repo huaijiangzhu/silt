@@ -15,20 +15,24 @@ def create_dataloader(
     *,
     tokens_per_batch: int,
 ) -> Iterator[PackedBatch]:
-    """Flatten whole sequence draws without joining neighboring contexts."""
+    """Combine groups of samples without changing their attention boundaries."""
     samples = []
     counts: Counter[str] = Counter()
     total = 0
-    sequence_length = None
-    for source, sequence in mixture:
-        targets = sum(segment.numel() - 1 for segment in sequence)
-        if sequence_length is None:
-            sequence_length = targets
+    context_length = None
+    for source, group in mixture:
+        targets = sum(segment.numel() - 1 for segment in group)
+        if context_length is None:
+            context_length = targets
             if targets <= 0 or tokens_per_batch <= 0 or tokens_per_batch % targets:
-                raise ValueError("Sequences must fit the batch budget exactly")
-        elif targets != sequence_length:
-            raise ValueError("Every source must supply equal-length sequences")
-        samples.extend(sequence)
+                raise ValueError(
+                    "The batch budget must be a positive multiple of context_length"
+                )
+        elif targets != context_length:
+            raise ValueError(
+                "Every source must supply the same number of targets per group"
+            )
+        samples.extend(group)
         counts[source] += targets
         total += targets
         if total == tokens_per_batch:

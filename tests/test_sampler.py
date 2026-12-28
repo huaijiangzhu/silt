@@ -75,7 +75,7 @@ class SamplingTest(unittest.TestCase):
         long = torch.tensor([1] + [5] * 112 + [2])
         streams = {
             name: pack_sequences(
-                repeat(document), sequence_length=16, max_targets_per_sample=15
+                repeat(document), context_length=16, max_targets_per_sample=15
             )
             for name, document in (("short", short), ("long", long))
         }

@@ -103,11 +103,6 @@ class TrainingConfig(BaseModel):
     validation_fraction: float = Field(gt=0, lt=1)
     precision: Literal["fp32", "bf16"]
     max_training_tokens: PositiveInt
-    sequence_length: int = Field(
-        default_factory=lambda values: values["model"].context_length,
-        strict=True,
-        gt=0,
-    )
     tokens_per_batch: PositiveInt
     seed: int = Field(ge=0, lt=2**63)
     learning_rate: PositiveFloat
@@ -119,17 +114,17 @@ class TrainingConfig(BaseModel):
     max_grad_norm: PositiveFloat
     num_threads: PositiveInt
     frequency_exponent: float = Field(default=0, ge=0, le=1)
-    source_weights: dict[str, Annotated[float, Field(strict=True, gt=0)]] = Field(
+    token_mixture: dict[str, Annotated[float, Field(strict=True, gt=0)]] = Field(
         default_factory=dict
     )
 
     @model_validator(mode="after")
-    def validate_schedule(self) -> Self:
-        """Reject an increasing cosine decay."""
-        if self.tokens_per_batch < self.model.max_targets_per_sample:
-            raise ValueError("tokens_per_batch must cover all targets in one sample")
-        if self.tokens_per_batch % self.sequence_length:
-            raise ValueError("tokens_per_batch must be a multiple of sequence_length")
+    def validate_training_settings(self) -> Self:
+        """Require whole contexts per batch and a nonincreasing cosine decay."""
+        if self.tokens_per_batch % self.model.context_length:
+            raise ValueError(
+                "tokens_per_batch must be a multiple of model.context_length"
+            )
         if self.min_learning_rate > self.learning_rate:
             raise ValueError("min_learning_rate exceeds learning_rate")
         return self

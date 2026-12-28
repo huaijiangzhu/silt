@@ -56,9 +56,9 @@ class TrainingTest(unittest.TestCase):
                 str(path),
             )
             preset = json.loads(TINY_CONFIG_PATH.read_text())
-            preset["source_weights"] = {"unselected": 0.5}
+            preset["token_mixture"] = {"unselected": 0.5}
             preset["max_training_tokens"] = 657
-            preset["sequence_length"] = 21
+            preset["model"]["context_length"] = 21
             preset["tokens_per_batch"] = 84
             preset["model"]["tie_word_embeddings"] = False
             config_path = Path(tmp) / "untied.json"

@@ -8,21 +8,21 @@ import torch
 def pack_sequences(
     documents: Iterable[torch.Tensor],
     *,
-    sequence_length: int,
+    context_length: int,
     max_targets_per_sample: int | None = None,
 ) -> Iterator[list[torch.Tensor]]:
-    """Fill a sequence from a continuing stream of tokenized documents.
+    """Yield groups of exactly context_length targets from one source.
 
     Each view contains its conditioning token plus the targets it contributes.
     A cut reuses the last target as the next input. Each view starts a new
-    attention segment, including continuations at the next sequence boundary.
+    attention segment, even when a document continues in the next group.
     """
     if max_targets_per_sample is None:
-        max_targets_per_sample = sequence_length
-    if sequence_length < 1 or max_targets_per_sample < 1:
-        raise ValueError("Sequence and sample lengths must be positive")
+        max_targets_per_sample = context_length
+    if context_length < 1 or max_targets_per_sample < 1:
+        raise ValueError("Context and sample lengths must be positive")
     samples = []
-    remaining = sequence_length
+    remaining = context_length
     for tokens in documents:
         start = 0
         while start < len(tokens) - 1:
@@ -33,9 +33,9 @@ def pack_sequences(
             if remaining == 0:
                 yield samples
                 samples = []
-                remaining = sequence_length
+                remaining = context_length
     if samples:
-        raise ValueError("Training stream ended with an incomplete sequence")
+        raise ValueError("Training stream ended with fewer than context_length targets")
 
 
 def split_into_samples(
