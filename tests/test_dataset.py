@@ -71,9 +71,11 @@ class DocumentDatasetTest(unittest.TestCase):
         actual = Counter()
         for split in (train, val):
             starts = Counter()
-            dataset = DocumentDataset(split, tokenizer, context_length=2)
+            dataset = DocumentDataset(split, tokenizer, max_targets_per_sample=2)
             for batch in create_dataloader(dataset, 3):
-                self.assertLessEqual(batch.packing.max_seqlen, 2)
+                self.assertLessEqual(
+                    batch.packing.sample_offsets.diff().max().item(), 2
+                )
                 self.assertLessEqual(batch.target_ids.numel(), 3)
                 for a, b in zip(batch.input_ids.tolist(), batch.target_ids.tolist()):
                     if a == SpecialToken.BOS:

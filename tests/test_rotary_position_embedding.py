@@ -42,10 +42,11 @@ class RotaryPositionEmbeddingTest(unittest.TestCase):
         config = AutoregressiveConfig(
             n_layer=1, n_head=1, n_embd=4, context_length=3, dropout=0
         )
-        attention = FullAttention(config, causal=True)
+        attention = FullAttention(config)
         rotations = RotaryPositionEmbedding(4, 3, theta=10_000)(torch.arange(3))
         inputs = torch.ones(1, 3, 4)
-        outputs = attention(inputs, rotations)
+        mask = torch.ones(3, 3, dtype=torch.bool).tril()
+        outputs = attention(inputs, rotations, mask)
         torch.testing.assert_close(outputs, outputs[:, :1].expand_as(outputs))
 
     def test_configured_frequencies(self) -> None:

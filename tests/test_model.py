@@ -12,13 +12,14 @@ from silt.data import collate_packed_batch
 from silt.models import AutoregressiveModel, Transformer
 from silt.tokenizers import SpecialToken
 from silt.train import loss
+from tests import requires_cuda
 
 
 class AutoregressiveModelTest(unittest.TestCase):
     """Check causal predictions, gradients and checkpoint round trips."""
 
     def test_transformer_hidden_states(self) -> None:
-        """Check both input shapes and the shared projection without an extra head."""
+        """Check the batched hidden states and shared projection."""
         config = AutoregressiveConfig(
             n_layer=1, n_head=2, n_embd=16, context_length=8, dropout=0
         )
@@ -29,14 +30,21 @@ class AutoregressiveModelTest(unittest.TestCase):
         hidden = transformer(model.token_embedding(rows))
         self.assertEqual(hidden.shape, (2, 3, 16))
         torch.testing.assert_close(model(rows), hidden @ model.token_embedding.weight.T)
+        torch.testing.assert_close(
+            model.next_token_logits(rows[:, :2]), model(rows)[:, 1]
+        )
+
+    def test_cpu_rejects_packed_attention(self) -> None:
+        """Fail clearly without attempting a different attention algorithm."""
+        config = AutoregressiveConfig(
+            n_layer=1, n_head=1, n_embd=8, context_length=8, dropout=0
+        )
+        model = AutoregressiveModel(config, vocab_size=10)
         batch = collate_packed_batch(
-            [torch.tensor([1, 4, 5, 2]), torch.tensor([1, 6, 2])]
+            [torch.tensor([1, 4, 2]), torch.tensor([1, 5, 6, 2])]
         )
-        packed = transformer(
-            model.token_embedding(batch.input_ids), packing=batch.packing
-        )
-        self.assertEqual(packed.shape, (5, 16))
-        torch.testing.assert_close(packed, torch.cat([hidden[0], hidden[1, :2]]))
+        with self.assertRaisesRegex(RuntimeError, "Packed attention requires CUDA"):
+            model(batch.input_ids, packing=batch.packing)
 
     def test_lm_head_ablation(self) -> None:
         """Only tied heads route output gradients into the embedding parameter."""
@@ -97,22 +105,14 @@ class AutoregressiveModelTest(unittest.TestCase):
                 with self.assertRaises((RuntimeError, ValueError)):
                     load_checkpoint(path, other)
 
-    def test_causality_and_loss(self) -> None:
-        """Check causal logits and gradients with packed samples."""
+    def test_causality(self) -> None:
+        """Changing the last token cannot change earlier logits."""
         config = AutoregressiveConfig(
             n_layer=2, n_head=2, n_embd=16, context_length=8, dropout=0
         )
         model = AutoregressiveModel(config, vocab_size=10)
         x = torch.tensor([[SpecialToken.BOS, 4, 5], [SpecialToken.BOS, 4, 6]])
-        y = torch.tensor([[4, 5, SpecialToken.EOS], [4, 6, SpecialToken.EOS]])
         torch.testing.assert_close(model(x)[0, :2], model(x)[1, :2])
-
-        batch = collate_packed_batch([torch.cat((a, b[-1:])) for a, b in zip(x, y)])
-        torch.testing.assert_close(
-            model(batch.input_ids, packing=batch.packing), model(x).flatten(0, 1)
-        )
-        loss(model, batch).backward()
-        self.assertTrue(all(torch.isfinite(p.grad).all() for p in model.parameters()))
 
     def test_sequence_boundaries(self) -> None:
         """Reject missing or mismatched packing before tokens can attend across samples."""
@@ -130,23 +130,24 @@ class AutoregressiveModelTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             model.next_token_logits(batch.input_ids)
 
+    @requires_cuda
     def test_packed_gradients(self) -> None:
-        """Compare packed training, padded SDPA and prefix generation."""
+        """Compare packed FlexAttention with padded SDPA and check sample isolation."""
         config = AutoregressiveConfig(
             n_layer=2, n_head=2, n_embd=64, context_length=8, dropout=0
         )
         samples = [torch.tensor(s) for s in ([1, 4, 2], [1, 5, 6, 7, 2], [8, 2])]
-        model = AutoregressiveModel(config, vocab_size=16)
-        rows = torch.tensor([[1, 4, 5], [1, 6, 7]])
-        torch.testing.assert_close(
-            model.next_token_logits(rows[:, :2]), model(rows)[:, 1]
-        )
+        model = AutoregressiveModel(config, vocab_size=16).cuda()
         check_parity(model, samples)
-        batch = collate_packed_batch(samples)
-        before = model(batch.input_ids, packing=batch.packing)
-        batch.input_ids[0] = 9
-        torch.testing.assert_close(
-            before[2:], model(batch.input_ids, packing=batch.packing)[2:]
-        )
-        if torch.cuda.is_available() and torch.cuda.is_bf16_supported():
-            check_parity(model.cuda(), samples)
+        batch = collate_packed_batch(samples).to("cuda")
+        model.zero_grad(set_to_none=True)
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            objective = loss(model, batch)
+        objective.backward()
+        self.assertTrue(all(torch.isfinite(p.grad).all() for p in model.parameters()))
+
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+            before = model(batch.input_ids, packing=batch.packing)
+            batch.input_ids[0] = 9
+            after = model(batch.input_ids, packing=batch.packing)
+        torch.testing.assert_close(before[2:], after[2:])

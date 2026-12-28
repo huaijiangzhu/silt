@@ -22,8 +22,9 @@ Prepare a Lance table with `source` and `text` columns at
 The example uses a source named `essay`. Replace it with a source in your table.
 
 Run these commands from the project root with Python 3.12 and uv. Choose a
-new output directory each time. CPU is the default. Use `--device mps` on
-Apple Silicon or `--device cuda` with a BF16 preset on a compatible GPU host.
+new output directory each time. Training and validation require a CUDA GPU
+with BF16 and FlexAttention support. You can generate from a
+checkpoint on CPU.
 
 ```sh
 uv sync --locked
@@ -36,8 +37,9 @@ The default sync includes local archiving dependencies. On a training-only host,
 add `--no-group archive` to both `uv sync` and `uv run`.
 
 Use `--source` with one or more labels or `all` for the entire table.
-Pin a snapshot with `--version`. Select a [training preset](configs/) with
-`--config`, for example `--config configs/tiny.json` for a short test run.
+Pin a snapshot with `--version`. Training defaults to [autoregressive](configs/autoregressive.json).
+For [mixed block diffusion](configs/mixed_block_diffusion.json), pass
+`--config configs/mixed_block_diffusion.json`.
 
 Generation uses the best validation checkpoint by default. Add
 `--checkpoint last` to sample from the final training step. Keep run files

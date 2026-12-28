@@ -26,9 +26,19 @@ class DataLoaderTest(unittest.TestCase):
         self.assertEqual(batch.input_ids.tolist(), [1, 4, 5, 1, 6])
         self.assertEqual(batch.target_ids.tolist(), [4, 5, 2, 6, 2])
         self.assertEqual(batch.packing.position_ids.tolist(), [0, 1, 2, 0, 1])
-        self.assertEqual(batch.packing.cu_seqlens.dtype, torch.int32)
-        self.assertEqual(batch.packing.cu_seqlens.tolist(), [0, 3, 5])
-        self.assertEqual(batch.packing.max_seqlen, 3)
+        self.assertEqual(batch.packing.sample_offsets.tolist(), [0, 3, 5])
+
+    def test_packed_causality(self) -> None:
+        """Restart the causal mask at the start of every sample, including singletons."""
+        batch = collate_packed_batch(
+            [torch.tensor([1, 4, 2]), torch.tensor([1, 5, 6, 2]), torch.tensor([1, 2])]
+        )
+        indices = torch.arange(6)
+        allowed = batch.packing.allows_attention(indices[:, None], indices[None, :])
+        expected = torch.block_diag(
+            *(torch.ones(n, n, dtype=torch.bool).tril() for n in (2, 3, 1))
+        )
+        torch.testing.assert_close(allowed, expected)
 
     def test_token_sampler(self) -> None:
         """Cover exact boundaries, partial tails and oversize samples."""

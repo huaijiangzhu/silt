@@ -15,18 +15,18 @@ class DocumentDataset(Dataset[torch.Tensor]):
         self,
         documents: Iterable[str],
         tokenizer: Tokenizer,
-        context_length: int,
+        max_targets_per_sample: int,
     ) -> None:
         """Overlap samples by one token so each target is predicted exactly once."""
-        if context_length < 1:
-            raise ValueError("context_length must be positive")
+        if max_targets_per_sample < 1:
+            raise ValueError("max_targets_per_sample must be positive")
         self._samples: list[torch.Tensor] = []
         self.document_ranges: list[range] = []
         for document in documents:
             first = len(self._samples)
             tokens = torch.tensor(tokenizer.encode(document), dtype=torch.long)
-            for start in range(0, len(tokens) - 1, context_length):
-                self._samples.append(tokens[start : start + context_length + 1])
+            for start in range(0, len(tokens) - 1, max_targets_per_sample):
+                self._samples.append(tokens[start : start + max_targets_per_sample + 1])
             self.document_ranges.append(range(first, len(self._samples)))
 
     def sample_documents(
@@ -47,5 +47,5 @@ class DocumentDataset(Dataset[torch.Tensor]):
         return len(self._samples)
 
     def __getitem__(self, index: int) -> torch.Tensor:
-        """Return up to context_length inputs plus the final target."""
+        """Return one conditioning token followed by the prediction targets."""
         return self._samples[index]

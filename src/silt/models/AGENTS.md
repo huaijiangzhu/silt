@@ -1,17 +1,16 @@
 # Transformer
 
-Keep causal prediction in `autoregressive.py` and bidirectional denoising in
+Keep causal prediction in `autoregressive.py` and block denoising in
 `diffusion.py`. `AutoregressiveModel` and `DiffusionModel` each own the token embedding,
 a `Transformer` and the LM head. Use `LanguageModel` for type annotations that
 accept either model. Build models with the fitted tokenizer vocabulary size.
 The shared Transformer consumes embeddings in [B, S, D] or [T, D] layout.
-Keep noise and feedback in `DiffusionModel.compute_hidden_states`.
+Use `DiffusionModel.compute_hidden_states` to substitute the input-only mask embedding.
 
 Apply RMSNorm before attention, before the MLP and after the last block.
 Each site learns its own scale and uses a fixed epsilon of `1e-5` across
 precisions. The new parameter names make strict loading reject older
-LayerNorm checkpoints. Loopholing keeps its separate, non-affine LayerNorm
-on the feedback path.
+LayerNorm checkpoints.
 
 ## Autoregressive model
 
@@ -23,9 +22,11 @@ hidden states. `AutoregressiveModel.lm_head` projects them to vocabulary logits.
 Save token and noise embeddings at the model root.
 Transformer blocks and final normalization stay under `transformer.`.
 
-Generation uses batched causal SDPA on equal-length prefixes. CPU and MPS
-training use FP32 with separate SDPA calls per segment. Keep attention
-probability dropout at zero for parity with CUDA varlen. Embedding, projection
+Build one attention mask per Transformer forward and share it across heads
+and layers. Batched generation uses SDPA with a boolean mask. Block IDs start
+at position zero and width one gives the usual causal mask. Packed training and
+validation use compiled FlexAttention with a BlockMask on CUDA. Keep attention
+probability dropout at zero for parity with batched SDPA. Embedding, projection
 and MLP dropout remain configurable.
 
 ## Rotary position embeddings
@@ -49,10 +50,16 @@ of 0.02.
 
 After attention changes, follow the [parity checks](../../../benchmarks/AGENTS.md).
 
-## Masked diffusion
+## Block diffusion
 
-For [masked diffusion](../AGENTS.md#masked-diffusion), attend bidirectionally
-inside each sample only. The input-only mask ID follows the fitted vocabulary.
-Carry the entire previous final hidden tensor, normalized at each position,
-into the token embeddings before the next transformer pass. Preserve the
-unconditioned first step. See [Loopholing, equations 5–8](https://arxiv.org/abs/2510.19304).
+Pack three blocks as [A, B, A′, B′, C′]. B′ sees clean A and noisy B′.
+The first position of both A and A′ is BOS or the carry token. Keep those
+copies separate so A′ cannot read clean targets through BOS. RoPE positions
+coincide for clean and noisy copies. At width 1 the queries are the shifted
+inputs in causal order.
+
+`BlockPacking.from_clean_prefixes` derives RoPE positions and the two
+visible ranges for each query. Pass the original K and V to FlexAttention.
+Keep sample isolation and causal or block visibility in the packing's
+`allows_attention` method. Check the masks on CPU and compare packed logits
+and gradients against independent prefixes on CUDA in `tests/test_mixed_blocks.py`.

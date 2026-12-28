@@ -6,7 +6,7 @@
     "preserve_emoji": true
   },
   "model": {
-    "type": "diffusion",
+    "type": "autoregressive",
     "n_layer": 4,
     "n_head": 4,
     "n_embd": 128,
@@ -14,12 +14,7 @@
     "context_length": 256,
     "rope_theta": 10000,
     "tie_word_embeddings": true,
-    "attention_dropout": 0.0,
-    "loopholing": {
-      "feedback": "hidden_states",
-      "self_conditioning_probability": 0.5
-    },
-    "sample_length": 16
+    "attention_dropout": 0.0
   },
   "validation_fraction": 0.05,
   "frequency_exponent": 0.5,
@@ -38,7 +33,7 @@
   "num_threads": 4,
   "precision": "bf16",
   "tokens_per_batch": 2048,
-  "max_training_tokens": 10000000,
+  "max_training_tokens": 50000000,
   "warmup_tokens": 200000,
   "eval_interval_tokens": 200000
 }

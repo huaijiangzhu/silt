@@ -1,0 +1,82 @@
+"""Prepare shifted next-token targets and masked blocks for a single forward."""
+
+from dataclasses import dataclass
+
+import torch
+
+from silt.config import MixedBlockDiffusionConfig
+from silt.data.collator import PackedBatch
+from silt.data.diffusion.blocks import (
+    BlockPacking,
+    pack_mixed_blocks,
+    sample_block_sizes,
+)
+
+
+@dataclass(frozen=True)
+class DenoisingBatch:
+    """Hidden state prediction_slots[i] predicts target_ids[i] with loss_weights[i]."""
+
+    input_ids: torch.Tensor
+    packing: BlockPacking
+    prediction_slots: torch.Tensor
+    target_ids: torch.Tensor
+    loss_weights: torch.Tensor
+
+
+def sample_timesteps(count: int, rng: torch.Generator) -> torch.Tensor:
+    """Draw one independent time in (0, 1] per diffusion block."""
+    return 1 - torch.rand(count, generator=rng)
+
+
+def sample_timestep_mask(
+    lengths: torch.Tensor, rng: torch.Generator
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Mask real targets independently at their block's noise level.
+
+    For the linear schedule p(t) = t, the absorbing loss weight p'(t)/p(t)
+    is 1/t. A block with zero selected targets contributes zero loss.
+    """
+    t = sample_timesteps(len(lengths), rng)
+    mask_probability = t.repeat_interleave(lengths)
+    selected = torch.rand(mask_probability.shape, generator=rng) < mask_probability
+    return selected, 1 / mask_probability
+
+
+def prepare_denoising_batch(
+    config: MixedBlockDiffusionConfig,
+    batch: PackedBatch,
+    mask_id: int,
+    rng: torch.Generator,
+    *,
+    training: bool,
+) -> DenoisingBatch:
+    """Score every shifted AR target and only masked targets in larger blocks."""
+    count = len(batch.packing.sample_offsets) - 1
+    if training:
+        widths = sample_block_sizes(count, config.training_block_sizes, rng)
+    else:
+        widths = torch.full((count,), config.tokens_per_block)
+    blocks = pack_mixed_blocks(batch, widths, mask_id)
+
+    # Width one already has shifted clean inputs. Give each AR target unit
+    # weight, even when a neighboring diffusion block has no masked tokens.
+    selected = blocks.autoregressive.clone()
+    weights = torch.ones_like(batch.target_ids, dtype=torch.float32)
+    if len(blocks.diffusion_lengths):
+        masked, mask_weights = sample_timestep_mask(blocks.diffusion_lengths, rng)
+        diffusion = ~blocks.autoregressive
+        selected[diffusion] = masked
+        weights[diffusion] = mask_weights
+
+    # Only real, unselected diffusion targets are revealed. Tail padding
+    # has no target slot and remains masked even when the block is clean.
+    reveal = ~selected
+    blocks.input_ids[blocks.target_slots[reveal]] = batch.target_ids[reveal]
+    return DenoisingBatch(
+        input_ids=blocks.input_ids,
+        packing=blocks.packing,
+        prediction_slots=blocks.target_slots[selected],
+        target_ids=batch.target_ids[selected],
+        loss_weights=weights[selected],
+    )

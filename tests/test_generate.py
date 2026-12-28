@@ -9,6 +9,7 @@ from silt.config import AutoregressiveConfig, TrainingConfig
 from silt.generate import sample
 from silt.models import AutoregressiveModel
 from silt.tokenizers import UnicodeBPE
+from tests import TINY_CONFIG_PATH
 
 
 class GenerationTest(unittest.TestCase):
@@ -16,9 +17,7 @@ class GenerationTest(unittest.TestCase):
 
     def test_sample_checkpoint_selection(self) -> None:
         """Generate from either snapshot using the run's fitted tokenizer."""
-        config = TrainingConfig.model_validate_json(
-            (Path(__file__).parents[1] / "configs/tiny.json").read_bytes()
-        )
+        config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
         config.model = AutoregressiveConfig(
             n_layer=1, n_head=1, n_embd=8, context_length=4, dropout=0
         )

@@ -1,6 +1,6 @@
 """Construct the model selected by the training preset or checkpoint."""
 
-from silt.config import DiffusionConfig, ModelSettings
+from silt.config import AutoregressiveConfig, ModelConfig
 from silt.models.attention import FullAttention
 from silt.models.autoregressive import AutoregressiveModel
 from silt.models.diffusion import DiffusionModel
@@ -19,8 +19,8 @@ __all__ = [
 ]
 
 
-def build_model(config: ModelSettings, *, vocab_size: int) -> LanguageModel:
+def build_model(config: ModelConfig, *, vocab_size: int) -> LanguageModel:
     """Use the fitted tokenizer size for both input and output tables."""
-    if isinstance(config, DiffusionConfig):
-        return DiffusionModel(config, vocab_size=vocab_size)
-    return AutoregressiveModel(config, vocab_size=vocab_size)
+    if isinstance(config, AutoregressiveConfig):
+        return AutoregressiveModel(config, vocab_size=vocab_size)
+    return DiffusionModel(config, vocab_size=vocab_size)

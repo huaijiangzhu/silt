@@ -12,8 +12,10 @@ from pydantic import (
     model_validator,
 )
 
+BlockSize = Annotated[int, Field(strict=True, gt=0)]
 
-class ModelConfig(BaseModel):
+
+class TransformerConfig(BaseModel):
     """Share Transformer settings across model families."""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
@@ -36,37 +38,46 @@ class ModelConfig(BaseModel):
         return self
 
 
-class AutoregressiveConfig(ModelConfig):
+class AutoregressiveConfig(TransformerConfig):
     """Predict the next token using causal attention."""
 
     type: Literal["autoregressive"] = "autoregressive"
 
-
-class LoopholingConfig(BaseModel):
-    """Choose the feedback representation and training self-conditioning rate."""
-
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    feedback: Literal["none", "hidden_states"] = "none"
-    self_conditioning_probability: float = Field(default=0.5, ge=0, le=1)
+    @property
+    def max_targets_per_sample(self) -> int:
+        """Every input predicts the next token, including the final input."""
+        return self.context_length
 
 
-class DiffusionConfig(ModelConfig):
-    """Denoise masked tokens with optional hidden-state feedback."""
+class MixedBlockDiffusionConfig(TransformerConfig, frozen=True):
+    """Train at sampled widths and validate and generate at one denoising width."""
 
-    type: Literal["diffusion"] = "diffusion"
-    loopholing: LoopholingConfig = Field(default_factory=LoopholingConfig)
-    sample_length: PositiveInt
+    type: Literal["mixed_block_diffusion"] = "mixed_block_diffusion"
+    noise_type: Literal["masked"] = "masked"
+    tokens_per_block: int = Field(strict=True, gt=1)
+    training_block_sizes: tuple[BlockSize, ...] = Field(min_length=1)
+
+    @property
+    def max_targets_per_sample(self) -> int:
+        """The first block includes BOS or a carry token that is never predicted."""
+        return self.context_length - 1
 
     @model_validator(mode="after")
-    def validate_sample_length(self) -> Self:
-        """Keep the denoising canvas within the context length."""
-        if self.sample_length > self.context_length:
-            raise ValueError("sample_length exceeds context_length")
+    def validate_training_widths(self) -> Self:
+        """Keep draws uniform and rounded training blocks within the context."""
+        widths = self.training_block_sizes
+        if len(set(widths)) != len(widths):
+            raise ValueError("training_block_sizes must be unique")
+        if any(self.context_length % width for width in widths):
+            raise ValueError("training block sizes must divide context_length")
+        if self.tokens_per_block not in widths:
+            raise ValueError("Choose a training width above one for generation")
         return self
 
 
-ModelSettings = Annotated[
-    AutoregressiveConfig | DiffusionConfig, Field(discriminator="type")
+ModelConfig = Annotated[
+    AutoregressiveConfig | MixedBlockDiffusionConfig,
+    Field(discriminator="type"),
 ]
 
 
@@ -88,7 +99,7 @@ class TrainingConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     tokenizer: UnicodeBPEConfig
-    model: ModelSettings
+    model: ModelConfig
     validation_fraction: float = Field(gt=0, lt=1)
     precision: Literal["fp32", "bf16"]
     max_training_tokens: PositiveInt
@@ -110,8 +121,8 @@ class TrainingConfig(BaseModel):
     @model_validator(mode="after")
     def validate_schedule(self) -> Self:
         """Reject an increasing cosine decay."""
-        if self.tokens_per_batch < self.model.context_length:
-            raise ValueError("tokens_per_batch must cover context_length")
+        if self.tokens_per_batch < self.model.max_targets_per_sample:
+            raise ValueError("tokens_per_batch must cover all targets in one sample")
         if self.min_learning_rate > self.learning_rate:
             raise ValueError("min_learning_rate exceeds learning_rate")
         return self
