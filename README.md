@@ -37,8 +37,9 @@ The default sync includes local archiving dependencies. On a training-only host,
 add `--no-group archive` to both `uv sync` and `uv run`.
 
 Use `--source` with one or more labels or `all` for the entire table.
-Pin a snapshot with `--version`. Select a [training preset](configs/) with
-`--config`, for example `--config configs/tiny.json` for a short test run.
+Pin a snapshot with `--version`. Training defaults to [autoregressive](configs/autoregressive.json).
+For [mixed block diffusion](configs/mixed_block_diffusion.json), pass
+`--config configs/mixed_block_diffusion.json`.
 
 Generation uses the best validation checkpoint by default. Add
 `--checkpoint last` to sample from the final training step. Keep run files

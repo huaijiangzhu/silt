@@ -13,12 +13,13 @@ def denoise(model: DiffusionModel, count: int, temperature: float) -> torch.Tens
     config = model.config
     width = config.tokens_per_block
     output = torch.full(
-        (count, config.max_input_length), SpecialToken.PAD, dtype=torch.long
+        (count, config.context_length), SpecialToken.PAD, dtype=torch.long
     )
     output[:, 0] = SpecialToken.BOS
     active = torch.arange(count)
-    for start in range(1, config.max_input_length, width):
-        end = start + width
+    # BOS already fills position zero of the first block.
+    start = 1
+    for end in range(width, config.context_length + 1, width):
         canvas = output[active, :end]
         canvas[:, start:] = model.mask_id
         _denoise_suffix(model, canvas, start, temperature)
@@ -28,6 +29,7 @@ def denoise(model: DiffusionModel, count: int, temperature: float) -> torch.Tens
         eos = block == SpecialToken.EOS
         after_eos = eos.long().cumsum(1) > eos.long()
         output[active, start:end] = block.masked_fill(after_eos, SpecialToken.PAD)
+        start = end
         active = active[~eos.any(dim=1)]
         if not len(active):
             break

@@ -26,11 +26,11 @@ For AR, the local position gives the distance to the first visible key. The coll
 
 ## Sampling a mixture
 
-Use `--config configs/mixed128.json` with a selection that includes
-the source named in `source_weights`. At the start of each epoch, each training
+Both presets apply `source_weights` only to the sources selected with
+`--source`. At the start of each epoch, each training
 document is kept independently with probability
 `source_weight / frequency ** frequency_exponent`. Frequency counts exact text
-matches across the selected training sources. The mixed preset uses an exponent
+matches across the selected training sources. Both presets use an exponent
 of 0.5 and a weight of 0.5 for chat messages. Each of 16 identical chat messages
 has a 1 in 8 chance of being kept, for an average of two per epoch.
 
@@ -44,9 +44,11 @@ one EOS target and that no target crosses a sample boundary.
 ## Mixed block batches
 
 `pack_mixed_blocks` in `diffusion/blocks.py` maps each original target to one
-prediction slot. Width 1 keeps the shifted input stream. Larger widths
-pack the conditioning token (BOS or carry), clean prefix copies and
-masked blocks. Never borrow text from another sample to fill a tail.
+prediction slot. Split before drawing widths, reserving the first of
+`context_length` positions for BOS or a carry token. Width 1 keeps the
+shifted input stream. At larger widths keep position zero visible inside
+the first block and exclude it from masking and loss. Never borrow text
+from another sample to fill a tail.
 See [block attention](../models/AGENTS.md#block-diffusion).
 
 `prepare_denoising_batch` in `diffusion/masking.py` draws noise only for real

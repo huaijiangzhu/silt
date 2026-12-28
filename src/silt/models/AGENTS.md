@@ -22,9 +22,10 @@ hidden states. `AutoregressiveModel.lm_head` projects them to vocabulary logits.
 Save token and noise embeddings at the model root.
 Transformer blocks and final normalization stay under `transformer.`.
 
-Generation uses batched causal SDPA on equal-length prefixes. Packed
-training and validation use compiled FlexAttention on CUDA. Build one
-BlockMask per forward and share it across heads and layers. Keep attention
+Build one attention mask per Transformer forward and share it across heads
+and layers. Batched generation uses SDPA with a boolean mask. Block IDs start
+at position zero and width one gives the usual causal mask. Packed training and
+validation use compiled FlexAttention with a BlockMask on CUDA. Keep attention
 probability dropout at zero for parity with batched SDPA. Embedding, projection
 and MLP dropout remain configurable.
 
@@ -51,10 +52,11 @@ After attention changes, follow the [parity checks](../../../benchmarks/AGENTS.m
 
 ## Block diffusion
 
-Pack three blocks as [BOS, A, B, A′, B′, C′]. Each query sees its clean
-prefix and itself. B′ sees BOS, A and B′. It cannot read B or any other
-noisy block. RoPE positions include BOS and coincide for clean and noisy
-copies. At width 1, the queries are the shifted inputs in causal order.
+Pack three blocks as [A, B, A′, B′, C′]. B′ sees clean A and noisy B′.
+The first position of both A and A′ is BOS or the carry token. Keep those
+copies separate so A′ cannot read clean targets through BOS. RoPE positions
+coincide for clean and noisy copies. At width 1 the queries are the shifted
+inputs in causal order.
 
 `BlockPacking.from_clean_prefixes` derives RoPE positions and the two
 visible ranges for each query. Pass the original K and V to FlexAttention.

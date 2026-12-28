@@ -9,12 +9,13 @@ from pydantic import ValidationError
 from torch.nn import functional as F
 
 from silt.config import AutoregressiveConfig, MixedBlockDiffusionConfig, TrainingConfig
-from silt.data import collate_packed_batch
+from silt.data import DocumentDataset, collate_packed_batch
 from silt.data.diffusion import prepare_denoising_batch
 from silt.data.diffusion.blocks import pack_mixed_blocks, sample_block_sizes
 from silt.diffusion import denoising_loss
 from silt.inference.diffusion import denoise
 from silt.models import AutoregressiveModel, DiffusionModel
+from silt.tokenizers import SpecialToken, UnicodeBPE
 from tests import requires_cuda
 
 
@@ -53,27 +54,51 @@ class MixedBlocksTest(unittest.TestCase):
                 )
 
     def test_visible_keys(self) -> None:
-        """Mix two AR queries with [BOS, A, A′, B′] from a different sample."""
+        """Mix two AR queries with [A, A′, B′] from a different sample."""
         batch = collate_packed_batch(
             [torch.tensor([1, 5, 2]), torch.tensor([1, 4, 5, 6, 7, 2])]
         )
         blocks = pack_mixed_blocks(batch, torch.tensor([1, 4]), 264)
         packing = blocks.packing
         self.assertEqual(
-            packing.position_ids.tolist(), [0, 1, 0, 1, 2, 3, 4, 1, 2, 3, 4, 5, 6, 7, 8]
+            packing.position_ids.tolist(), [0, 1, 0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 6, 7]
         )
-        indices = torch.arange(15)
+        indices = torch.arange(14)
         allowed = packing.allows_attention(indices[:, None], indices[None, :])
-        # The second sample contains BOS, clean A, noisy A′ and noisy B′.
+        # Clean A and noisy A′ each have their own BOS.
         # B′ sees clean A but never A′. A′ cannot see its own answer.
         visible = (
-            [[0], [0, 1], [2]]
-            + [[2, 3, 4, 5, 6]] * 4
-            + [[2, 7, 8, 9, 10]] * 4
-            + [[2, 3, 4, 5, 6, 11, 12, 13, 14]] * 4
+            [[0], [0, 1]]
+            + [[2, 3, 4, 5]] * 4
+            + [[6, 7, 8, 9]] * 4
+            + [[2, 3, 4, 5, 10, 11, 12, 13]] * 4
         )
         for row, expected in zip(allowed, visible, strict=True):
             self.assertEqual(row.nonzero().flatten().tolist(), expected)
+
+    def test_context_boundary_and_carry(self) -> None:
+        """Count BOS in the first block and reuse a carry without scoring it twice."""
+        settings = config()
+        tokenizer = UnicodeBPE(list("abc"), [])
+        text = "abc" * 10
+        dataset = DocumentDataset([text], tokenizer, settings.max_targets_per_sample)
+        self.assertEqual([len(sample) for sample in dataset], [16, 16, 2])
+        batch = collate_packed_batch(list(dataset))
+        self.assertEqual(batch.target_ids.tolist(), tokenizer.encode(text)[1:])
+        self.assertEqual(batch.target_ids.tolist().count(SpecialToken.EOS), 1)
+        for width in (4, 8):
+            blocks = pack_mixed_blocks(batch, torch.full((3,), width), 264)
+            self.assertEqual(blocks.packing.position_ids.max().item(), 15)
+            self.assertEqual(
+                blocks.diffusion_lengths.tolist(),
+                ([width - 1] + [width] * (16 // width - 1)) * 2 + [1],
+            )
+            first_targets = blocks.target_slots[batch.packing.sample_offsets[:-1]]
+            torch.testing.assert_close(
+                blocks.input_ids[first_targets - 1],
+                torch.stack([s[0] for s in dataset]),
+            )
+            self.assertTrue((blocks.input_ids[blocks.target_slots] == 264).all())
 
     @requires_cuda
     def test_mixed_logits_and_gradients(self) -> None:
@@ -82,13 +107,13 @@ class MixedBlocksTest(unittest.TestCase):
         samples = [
             torch.tensor([1, 260, 261, 2]),
             torch.tensor([1, 262, 261, 260, 263, 2]),
-            torch.tensor([260] + [261, 263, 260] * 5 + [2]),
+            torch.tensor([260] + [261, 263, 260] * 4 + [261, 263, 2]),
             torch.tensor([1, 2]),
         ]
         widths = torch.tensor([1, 4, 8, 8])
         batch = collate_packed_batch(samples)
         blocks = pack_mixed_blocks(batch, widths, model.mask_id)
-        self.assertEqual(blocks.diffusion_lengths.tolist(), [4, 1, 8, 8, 1])
+        self.assertEqual(blocks.diffusion_lengths.tolist(), [3, 2, 7, 8, 1])
         scores = torch.arange(len(batch.target_ids)) % 2 == 0
         scores |= blocks.autoregressive
         blocks.input_ids[blocks.target_slots[~scores]] = batch.target_ids[~scores]
@@ -116,14 +141,16 @@ class MixedBlocksTest(unittest.TestCase):
             reference_model.load_state_dict(
                 model.state_dict(keep_vars=True), assign=True
             )
-            for offset in range(0, len(sample) - 1, width):
-                n = min(width, len(sample) - 1 - offset)
-                suffix = torch.full((width,), model.mask_id)
-                suffix[:n] = blocks.input_ids[blocks.target_slots[start : start + n]]
-                canvas = torch.cat((sample[: offset + 1], suffix))
-                reference.append(
-                    reference_model(canvas[None].cuda())[0, offset + 1 : offset + 1 + n]
-                )
+            for offset in range(0, len(sample), width):
+                first = max(1, offset)
+                end = min(offset + width, len(sample))
+                n = end - first
+                canvas = torch.full((offset + width,), model.mask_id)
+                canvas[:first] = sample[:first]
+                canvas[first:end] = blocks.input_ids[
+                    blocks.target_slots[start : start + n]
+                ]
+                reference.append(reference_model(canvas[None].cuda())[0, first:end])
                 start += n
         expected = torch.cat(reference)
         torch.testing.assert_close(logits[3:], expected, atol=0.02, rtol=0.05)
@@ -203,21 +230,19 @@ class MixedBlocksTest(unittest.TestCase):
         ):
             actual = denoising_loss(model, batch, torch.Generator().manual_seed(0))
 
-        # The first block reveals only 261. Its three masked targets have
-        # weight two. The following EOS has weight one. The final sample
-        # has no masks, even though it too consists of just an EOS target.
+        # The first block reveals only 261. Its two masked targets have
+        # weight two. The next block predicts 263 and EOS at weight one.
+        # The final sample has no masks.
         sample, ar_sample = sample.cuda(), ar_sample.cuda()
-        first = model(torch.tensor([[1, 264, 261, 264, 264]], device="cuda"))[
-            0, [1, 3, 4]
-        ]
+        first = model(torch.tensor([[1, 264, 261, 264]], device="cuda"))[0, [1, 3]]
         tail = model(
-            torch.tensor([[1, 260, 261, 262, 263, 264, 264, 264, 264]], device="cuda")
-        )[0, 5:6]
-        expected = 2 * F.cross_entropy(first, sample[[1, 3, 4]], reduction="sum")
-        expected += F.cross_entropy(tail, sample[-1:])
-        for position in range(1, len(ar_sample)):
-            logits = model(ar_sample[None, :position])[:, -1]
-            expected += F.cross_entropy(logits, ar_sample[position : position + 1])
+            torch.tensor([[1, 260, 261, 262, 264, 264, 264, 264]], device="cuda")
+        )[0, 4:6]
+        expected = 2 * F.cross_entropy(first, sample[[1, 3]], reduction="sum")
+        expected += F.cross_entropy(tail, sample[-2:], reduction="sum")
+        with patch.object(model.transformer, "tokens_per_block", 1):
+            logits = model(ar_sample[None, :-1])[0]
+            expected += F.cross_entropy(logits, ar_sample[1:], reduction="sum")
         count = batch.target_ids.numel()
         torch.testing.assert_close(
             actual / count, expected / count, atol=0.02, rtol=0.05
@@ -239,12 +264,12 @@ class MixedBlocksTest(unittest.TestCase):
                 model.config, batch, model.mask_id, torch.Generator(), training=False
             )
             draw.assert_not_called()
-        self.assertEqual(len(prepared.input_ids), 1 + model.config.tokens_per_block)
+        self.assertEqual(len(prepared.input_ids), model.config.tokens_per_block)
         sizes = []
         model.transformer.register_forward_pre_hook(
             lambda module, args: sizes.append(args[0].shape[1])
         )
         ids = denoise(model, 2, 1.0)
-        self.assertEqual(sizes[0], 5)
+        self.assertEqual(sizes[0], 4)
         self.assertEqual(ids.shape[1], sizes[-1] - 1)
         self.assertFalse((ids == 1).any())

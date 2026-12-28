@@ -15,7 +15,7 @@ from pydantic import (
 BlockSize = Annotated[int, Field(strict=True, gt=0)]
 
 
-class ModelConfig(BaseModel):
+class TransformerConfig(BaseModel):
     """Share Transformer settings across model families."""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
@@ -37,19 +37,19 @@ class ModelConfig(BaseModel):
             raise ValueError("RoPE requires an even attention head dimension")
         return self
 
-    @property
-    def max_input_length(self) -> int:
-        """Number of positions needed by the Transformer."""
-        return self.context_length
 
-
-class AutoregressiveConfig(ModelConfig):
+class AutoregressiveConfig(TransformerConfig):
     """Predict the next token using causal attention."""
 
     type: Literal["autoregressive"] = "autoregressive"
 
+    @property
+    def max_targets_per_sample(self) -> int:
+        """Every input predicts the next token, including the final input."""
+        return self.context_length
 
-class MixedBlockDiffusionConfig(ModelConfig, frozen=True):
+
+class MixedBlockDiffusionConfig(TransformerConfig, frozen=True):
     """Train at sampled widths and validate and generate at one denoising width."""
 
     type: Literal["mixed_block_diffusion"] = "mixed_block_diffusion"
@@ -58,9 +58,9 @@ class MixedBlockDiffusionConfig(ModelConfig, frozen=True):
     training_block_sizes: tuple[BlockSize, ...] = Field(min_length=1)
 
     @property
-    def max_input_length(self) -> int:
-        """Reserve a clean position for BOS or a continuation's carry token."""
-        return self.context_length + 1
+    def max_targets_per_sample(self) -> int:
+        """The first block includes BOS or a carry token that is never predicted."""
+        return self.context_length - 1
 
     @model_validator(mode="after")
     def validate_training_widths(self) -> Self:
@@ -75,7 +75,7 @@ class MixedBlockDiffusionConfig(ModelConfig, frozen=True):
         return self
 
 
-ModelSettings = Annotated[
+ModelConfig = Annotated[
     AutoregressiveConfig | MixedBlockDiffusionConfig,
     Field(discriminator="type"),
 ]
@@ -99,7 +99,7 @@ class TrainingConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     tokenizer: UnicodeBPEConfig
-    model: ModelSettings
+    model: ModelConfig
     validation_fraction: float = Field(gt=0, lt=1)
     precision: Literal["fp32", "bf16"]
     max_training_tokens: PositiveInt
@@ -121,8 +121,8 @@ class TrainingConfig(BaseModel):
     @model_validator(mode="after")
     def validate_schedule(self) -> Self:
         """Reject an increasing cosine decay."""
-        if self.tokens_per_batch < self.model.context_length:
-            raise ValueError("tokens_per_batch must cover context_length")
+        if self.tokens_per_batch < self.model.max_targets_per_sample:
+            raise ValueError("tokens_per_batch must cover all targets in one sample")
         if self.min_learning_rate > self.learning_rate:
             raise ValueError("min_learning_rate exceeds learning_rate")
         return self

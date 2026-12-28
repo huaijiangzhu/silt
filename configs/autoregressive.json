@@ -33,7 +33,7 @@
   "num_threads": 4,
   "precision": "bf16",
   "tokens_per_batch": 2048,
-  "max_training_tokens": 10000000,
+  "max_training_tokens": 50000000,
   "warmup_tokens": 200000,
   "eval_interval_tokens": 200000
 }

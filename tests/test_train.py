@@ -5,6 +5,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import lance
 import pyarrow as pa
@@ -12,32 +13,32 @@ import pyarrow as pa
 from silt.generate import sample
 from silt.tokenizers import load_tokenizer
 from silt.train import train
-from tests import requires_cuda
+from tests import TINY_CONFIG_PATH, requires_cuda
 
 
 class TrainingTest(unittest.TestCase):
     """Exercise the training loop on a synthetic snapshot."""
 
-    def test_reject_cpu_before_loading_data(self) -> None:
-        """Reject unsupported training devices before opening the dataset or run."""
-        tiny = Path(__file__).resolve().parents[1] / "configs/tiny.json"
-        for device in ("cpu", "mps"):
+    def test_require_cuda_before_loading_data(self) -> None:
+        """Reject missing CUDA or BF16 support before opening the dataset or run."""
+        for available, bf16 in ((False, False), (True, False)):
             with (
-                self.subTest(device=device),
+                self.subTest(available=available, bf16=bf16),
+                patch("torch.cuda.is_available", return_value=available),
+                patch("torch.cuda.is_bf16_supported", return_value=bf16),
                 self.assertRaisesRegex(RuntimeError, "CUDA"),
             ):
-                train(argparse.Namespace(config=tiny, device=device))
+                train(argparse.Namespace(config=TINY_CONFIG_PATH))
 
     def test_reject_small_heads_before_training(self) -> None:
         """Fail before loading data or compiling an unsupported CUDA kernel."""
-        tiny = Path(__file__).resolve().parents[1] / "configs/tiny.json"
-        preset = json.loads(tiny.read_text())
+        preset = json.loads(TINY_CONFIG_PATH.read_text())
         preset["model"].update(n_head=4, n_embd=32)
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "small_heads.json"
             path.write_text(json.dumps(preset))
             with self.assertRaisesRegex(ValueError, "16 channels per head"):
-                train(argparse.Namespace(config=path, device="cuda"))
+                train(argparse.Namespace(config=path))
 
     @requires_cuda
     def test_token_budget(self) -> None:
@@ -54,8 +55,8 @@ class TrainingTest(unittest.TestCase):
                 ),
                 str(path),
             )
-            tiny = Path(__file__).resolve().parents[1] / "configs/tiny.json"
-            preset = json.loads(tiny.read_text())
+            preset = json.loads(TINY_CONFIG_PATH.read_text())
+            preset["source_weights"] = {"unselected": 0.5}
             preset["max_training_tokens"] = 657
             preset["tokens_per_batch"] = 84
             preset["model"]["tie_word_embeddings"] = False
@@ -67,7 +68,6 @@ class TrainingTest(unittest.TestCase):
                 version=None,
                 source=["a", "b"],
                 out=run,
-                device="cuda",
             )
             with redirect_stdout(io.StringIO()):
                 train(args)

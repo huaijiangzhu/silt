@@ -59,13 +59,9 @@ def check_parity(
     }
 
 
-def benchmark(device: str, iterations: int) -> None:
+def benchmark(iterations: int) -> None:
     """Report synchronized step latency and useful tokens/sec without data loading."""
-    if (
-        device != "cuda"
-        or not torch.cuda.is_available()
-        or not torch.cuda.is_bf16_supported()
-    ):
+    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise RuntimeError(
             "The packed attention benchmark requires a CUDA GPU with BF16 support."
         )
@@ -75,12 +71,12 @@ def benchmark(device: str, iterations: int) -> None:
         n_layer=4, n_head=4, n_embd=128, context_length=256, dropout=0
     )
     vocab_size = 4096
-    model = AutoregressiveModel(config, vocab_size=vocab_size).to(device)
+    model = AutoregressiveModel(config, vocab_size=vocab_size).cuda()
     lengths = torch.randint(16, 33, (84,)).tolist()
     samples = [torch.randint(1, vocab_size, (n + 1,)) for n in lengths]
     print(json.dumps(check_parity(model, samples)))
-    packed = collate_packed_batch(samples).to(device)
-    padded = pad_sequence(samples, batch_first=True).to(device)
+    packed = collate_packed_batch(samples).to("cuda")
+    padded = pad_sequence(samples, batch_first=True).cuda()
     for name, inputs, targets, packing in [
         ("padded", padded[:, :-1], padded[:, 1:], None),
         ("packed", packed.input_ids, packed.target_ids, packed.packing),
@@ -94,24 +90,20 @@ def benchmark(device: str, iterations: int) -> None:
             run_step(model, inputs, targets, packing)
         torch.cuda.synchronize()
         elapsed = time.perf_counter() - start
-        print(
-            json.dumps(
-                {
-                    "layout": name,
-                    "device": device,
-                    "ms_per_step": 1000 * elapsed / iterations,
-                    "tokens_per_second": iterations * sum(lengths) / elapsed,
-                    "peak_memory_mb": torch.cuda.max_memory_allocated() / 1e6,
-                }
-            )
-        )
+        metrics = {
+            "layout": name,
+            "device": "cuda",
+            "ms_per_step": 1000 * elapsed / iterations,
+            "tokens_per_second": iterations * sum(lengths) / elapsed,
+            "peak_memory_mb": torch.cuda.max_memory_allocated() / 1e6,
+        }
+        print(json.dumps(metrics))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--device", choices=["cuda"], default="cuda")
     parser.add_argument("--iterations", type=int, default=50)
     args = parser.parse_args()
     if args.iterations < 1:
         parser.error("iterations must be positive")
-    benchmark(args.device, args.iterations)
+    benchmark(args.iterations)

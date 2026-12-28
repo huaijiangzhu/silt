@@ -32,7 +32,7 @@ class MaskingTest(unittest.TestCase):
             torch.testing.assert_close(weights, 1 / times)
 
     def test_mixed_prediction_slots(self) -> None:
-        """Check AR, clean prefix, partially visible block and EOS-only tail together."""
+        """Check AR, clean prefix, partially visible block and partial tail together."""
         config = MixedBlockDiffusionConfig(
             n_layer=1,
             n_head=1,
@@ -47,7 +47,7 @@ class MaskingTest(unittest.TestCase):
         batch = collate_packed_batch(
             [torch.tensor([bos, 8, eos]), torch.tensor([bos, 10, 11, 12, 13, eos])]
         )
-        # Seed zero gives draws [0.496, 0.768, 0.088, 0.132] for the
+        # Seed zero gives draws [0.496, 0.768, 0.088] for the
         # first diffusion block. Only the second token remains visible.
         with (
             patch(
@@ -64,12 +64,12 @@ class MaskingTest(unittest.TestCase):
             )
 
         shifted = [bos, 8]
-        clean_prefix = [bos, 10, 11, 12, 13]
-        noisy = [mask_id, 11, mask_id, mask_id]
+        clean_prefix = [bos, 10, 11, 12]
+        noisy = [bos, mask_id, 11, mask_id]
         tail = [mask_id] * 4
         self.assertEqual(
             prepared.input_ids.tolist(), shifted + clean_prefix + noisy + tail
         )
         self.assertEqual(prepared.prediction_slots.tolist(), [0, 1, 7, 9, 10, 11])
         self.assertEqual(prepared.target_ids.tolist(), [8, eos, 10, 12, 13, eos])
-        self.assertEqual(prepared.loss_weights.tolist(), [1, 1, 2, 2, 2, 1])
+        self.assertEqual(prepared.loss_weights.tolist(), [1, 1, 2, 2, 1, 1])

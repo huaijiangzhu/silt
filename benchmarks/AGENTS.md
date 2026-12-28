@@ -5,8 +5,8 @@ Run these commands from the repository root. Use fresh output paths for training
 On a CUDA host with BF16 support, run the synthetic comparison before training.
 
 ```sh
-uv run --locked --no-group archive python -m benchmarks.attention --device cuda
-uv run --locked --no-group archive silt-train --device cuda --config configs/tiny.json --out runs/gpu-smoke
+uv run --locked --no-group archive python -m benchmarks.attention
+uv run --locked --no-group archive silt-train --config tests/fixtures/tiny.json --out runs/gpu-smoke
 ```
 
 The benchmark checks logits, loss and parameter gradients with dropout off.

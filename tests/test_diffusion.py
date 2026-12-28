@@ -22,7 +22,7 @@ from silt.inference.diffusion import denoise
 from silt.models import DiffusionModel
 from silt.tokenizers import UnicodeBPE
 from silt.train import train
-from tests import requires_cuda
+from tests import TINY_CONFIG_PATH, requires_cuda
 
 
 def make_model(width: int = 4) -> DiffusionModel:
@@ -63,10 +63,10 @@ class DiffusionTest(unittest.TestCase):
         """New blocks cannot change previous states even across layers."""
         model = make_model()
         ids = torch.tensor([[1, 260, 261, 262, 263, 264, 264, 261, 264]])
-        torch.testing.assert_close(model(ids)[:, :5], model(ids[:, :5]))
+        torch.testing.assert_close(model(ids)[:, :4], model(ids[:, :4]))
         changed = ids.clone()
         changed[0, 1] = 261
-        self.assertFalse(torch.allclose(model(changed)[:, 5:], model(ids)[:, 5:]))
+        self.assertFalse(torch.allclose(model(changed)[:, 4:], model(ids)[:, 4:]))
 
     def test_no_split_utf8(self) -> None:
         """Each block must end on a complete UTF-8 character."""
@@ -89,7 +89,7 @@ class DiffusionTest(unittest.TestCase):
         def force_tokens(module, args, output):
             logits = torch.full_like(output, -torch.inf)
             logits[:, 260] = 0
-            if len(calls) <= 4 or len(calls) > 8:
+            if len(calls) <= 3 or len(calls) > 7:
                 logits[0, 260] = -torch.inf
                 logits[0, 2] = 0
             return logits
@@ -98,22 +98,22 @@ class DiffusionTest(unittest.TestCase):
         model.lm_head.register_forward_hook(force_tokens)
         ids = denoise(model, 3, 1.0)
         self.assertEqual(
-            [tuple(x.shape[:2]) for x in calls[::4]], [(3, 5), (2, 9), (2, 13)]
+            [tuple(x.shape[:2]) for x in calls],
+            [(3, 4)] * 3 + [(2, 8)] * 4 + [(2, 12)] * 4,
         )
         for i, x in enumerate(calls):
-            start = i // 4 * 4
             torch.testing.assert_close(
-                x[:, 1 : start + 1],
-                model.token_embedding.weight[260].expand_as(x[:, 1 : start + 1]),
+                x[:, 0], model.token_embedding.weight[1].expand_as(x[:, 0])
             )
-            self.assertTrue(
-                (
-                    (x[:, start + 1 :] == model.mask_embedding).all(-1).sum(1)
-                    == 4 - i % 4
-                ).all()
+            start = max(1, x.size(1) - 4)
+            torch.testing.assert_close(
+                x[:, 1:start],
+                model.token_embedding.weight[260].expand_as(x[:, 1:start]),
             )
+            masked = (x[:, start:] == model.mask_embedding).all(-1).sum(1)
+            self.assertTrue((masked == x.size(1) - 1 - i).all())
         self.assertEqual(
-            ids.tolist(), [[2] + [0] * 11, [260] * 8 + [2, 0, 0, 0], [260] * 12]
+            ids.tolist(), [[2] + [0] * 10, [260] * 7 + [2, 0, 0, 0], [260] * 11]
         )
 
     def test_checkpoint_and_weight_tying(self) -> None:
@@ -137,8 +137,7 @@ class DiffusionTest(unittest.TestCase):
     @requires_cuda
     def test_training_and_reload(self) -> None:
         """Fit and generate from both snapshots without reporting AR perplexity."""
-        presets = Path(__file__).resolve().parents[1] / "configs"
-        preset = json.loads((presets / "tiny.json").read_text())
+        preset = json.loads(TINY_CONFIG_PATH.read_text())
         preset["model"].update(
             type="mixed_block_diffusion",
             tokens_per_block=4,
@@ -162,7 +161,6 @@ class DiffusionTest(unittest.TestCase):
                         version=None,
                         source=["a"],
                         out=run,
-                        device="cuda",
                     )
                 )
             last = json.loads((run / "metrics.jsonl").read_text().splitlines()[-1])

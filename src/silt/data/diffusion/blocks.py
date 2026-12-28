@@ -29,8 +29,8 @@ class BlockPacking:
     ) -> Self:
         """Share a clean prefix across each block without copying its keys or values.
 
-        For [BOS, A, B, A′, B′, C′], B′ sees [BOS, A] and [B′].
-        Both B and B′ start at the same RoPE position, just after [BOS, A].
+        For [A, B, A′, B′, C′], B′ sees clean A and noisy B′.
+        Both B and B′ start at the same RoPE position, just after A.
         """
         offsets = cumulative_offsets(query_lengths)
         ranges = torch.stack(
@@ -77,62 +77,67 @@ def sample_block_sizes(
 
 
 def _pack_attention(
-    counts: torch.Tensor, widths: torch.Tensor, sample_starts: torch.Tensor
+    clean_counts: torch.Tensor,
+    noisy_counts: torch.Tensor,
+    widths: torch.Tensor,
+    sample_starts: torch.Tensor,
 ) -> BlockPacking:
-    """Describe each query by the length of the clean context it can see.
+    """Restart block numbering for the noisy copy of each sample.
 
-    Three targets at width 1 use [BOS], [a], [b], with prefix lengths 0, 1, 2.
-    Three blocks at width 4 use [BOS], A, B, A′, B′, C′, with lengths
-    0, 1, 5, 1, 5, 9. A carry token takes the place of BOS on continuations.
+    With two clean blocks and three noisy blocks, [A, B, A′, B′, C′]
+    have prefix lengths [0, w, 0, w, 2w]. AR has only clean blocks.
     """
-    query_counts = torch.where(widths == 1, counts, 2 * counts)
-    first_query = query_counts.cumsum(0) - query_counts
-    sample = torch.arange(len(counts)).repeat_interleave(query_counts)
-    ordinal = torch.arange(len(sample)) - first_query[sample]
-    width = widths[sample]
-
-    # The conditioning token is the first clean query, outside block zero.
-    first_noisy = counts[sample]
-    block_index = torch.where(ordinal < first_noisy, ordinal - 1, ordinal - first_noisy)
+    sample = torch.arange(len(widths)).repeat_interleave(clean_counts + noisy_counts)
+    stream_lengths = torch.stack((clean_counts, noisy_counts), dim=1).flatten()
+    block_index = expand_ranges(torch.zeros_like(stream_lengths), stream_lengths)
     return BlockPacking.from_clean_prefixes(
-        query_lengths=torch.where(ordinal == 0, 1, width),
+        query_lengths=widths[sample],
         prefix_starts=sample_starts[sample],
-        prefix_lengths=(1 + block_index * width).clamp_min(0),
+        prefix_lengths=block_index * widths[sample],
     )
 
 
 def pack_mixed_blocks(
     batch: PackedBatch, widths: torch.Tensor, mask_id: int
 ) -> MixedBlocks:
-    """Keep the BOS or boundary input and pad only the last noisy block."""
+    """Pack full clean prefixes and noisy blocks with BOS inside block zero.
+
+    For width four, [BOS, a, b, c, d, EOS] becomes
+    [BOS, a, b, c] [BOS, M, M, M] [M, M, M, M]. The final two slots
+    have no target. A continuation uses its carry token in place of BOS.
+    """
     lengths = batch.packing.sample_offsets.diff()
-    counts = (lengths + widths - 1) // widths
-    # Store one conditioning token and every clean block with a successor.
-    # At width one this is exactly the original shifted input sequence.
-    clean_lengths = 1 + (counts - 1) * widths
-    noisy_lengths = torch.where(widths == 1, 0, counts * widths)
-    input_lengths = clean_lengths + noisy_lengths
-    starts = input_lengths.cumsum(0) - input_lengths
-    packing = _pack_attention(counts, widths, starts)
-
-    # Copy clean inputs only. The masking step will reveal unmasked targets
-    # in the noisy stream, leaving unused tail positions masked.
-    input_ids = batch.input_ids.new_full(packing.position_ids.shape, mask_id)
-    clean_slots = expand_ranges(starts, clean_lengths)
-    source_slots = expand_ranges(batch.packing.sample_offsets[:-1], clean_lengths)
-    input_ids[clean_slots] = batch.input_ids[source_slots]
-
-    # AR predicts from the clean stream. Diffusion predicts from the noisy
-    # stream that follows it. Each original target has exactly one slot.
     is_ar = widths == 1
-    prediction_starts = torch.where(is_ar, starts, starts + clean_lengths)
-    target_slots = expand_ranges(prediction_starts, lengths)
-    target_lengths = widths.repeat_interleave(counts)
-    target_lengths[counts.cumsum(0) - 1] = lengths - (counts - 1) * widths
+    # Each full block of shifted inputs is a prefix for a later prediction.
+    # At width one these inputs already predict every target.
+    clean_counts = lengths // widths
+    noisy_counts = torch.where(is_ar, 0, clean_counts + 1)
+    input_lengths = (clean_counts + noisy_counts) * widths
+    starts = cumulative_offsets(input_lengths)[:-1]
+    packing = _pack_attention(clean_counts, noisy_counts, widths, starts)
+
+    input_ids = batch.input_ids.new_full(packing.position_ids.shape, mask_id)
+    source_starts = batch.packing.sample_offsets[:-1]
+    clean_lengths = clean_counts * widths
+    input_ids[expand_ranges(starts, clean_lengths)] = batch.input_ids[
+        expand_ranges(source_starts, clean_lengths)
+    ]
+
+    # The noisy copy needs its own visible BOS. Sharing the clean block's BOS
+    # would leak its other tokens through bidirectional attention.
+    noisy_starts = starts + clean_lengths
+    input_ids[noisy_starts[~is_ar]] = batch.input_ids[source_starts[~is_ar]]
+    prediction_starts = torch.where(is_ar, starts, noisy_starts + 1)
+
+    # Remove tail padding first, then exclude BOS even for a one-block sample.
+    diffusion_lengths = widths.repeat_interleave(noisy_counts)
+    offsets = cumulative_offsets(noisy_counts[~is_ar])
+    diffusion_lengths[offsets[1:] - 1] = 1 + lengths[~is_ar] % widths[~is_ar]
+    diffusion_lengths[offsets[:-1]] -= 1
     return MixedBlocks(
         input_ids=input_ids,
         packing=packing,
-        target_slots=target_slots,
-        diffusion_lengths=target_lengths[~is_ar.repeat_interleave(counts)],
+        target_slots=expand_ranges(prediction_starts, lengths),
+        diffusion_lengths=diffusion_lengths,
         autoregressive=is_ar.repeat_interleave(lengths),
     )

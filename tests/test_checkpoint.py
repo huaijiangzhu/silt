@@ -11,6 +11,7 @@ from silt.checkpoint import CheckpointManager
 from silt.config import TrainingConfig
 from silt.models import AutoregressiveModel
 from silt.tokenizers import UnicodeBPE, load_tokenizer, save_tokenizer
+from tests import TINY_CONFIG_PATH
 
 
 class CheckpointTest(unittest.TestCase):
@@ -30,8 +31,7 @@ class CheckpointTest(unittest.TestCase):
 
     def test_shared_state(self) -> None:
         """Keep best and last independent while sharing the fitted tokenizer."""
-        path = Path(__file__).resolve().parents[1] / "configs/tiny.json"
-        config = TrainingConfig.model_validate_json(path.read_text())
+        config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_text())
         tokenizer = UnicodeBPE.fit(["甲乙"], vocab_size=320, character_coverage=1)
         with TemporaryDirectory() as tmp:
             run = Path(tmp) / "run"

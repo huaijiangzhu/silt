@@ -51,6 +51,7 @@ original targets once, including EOS. Validation fixes the width and
 replays the same noise seed. Report the weighted loss without exponentiating it.
 
 Keep [packing and masking](data/AGENTS.md#mixed-block-batches) separate
-from the forward pass in `diffusion.py`. During generation, keep completed
-blocks frozen, reveal one token per row per step and finish the current
-block before locating its first EOS in text order.
+from the forward pass in `diffusion.py`. During generation, BOS occupies the first slot of the first block. At
+width four, generate three tokens first and four per subsequent block.
+Keep completed blocks frozen, reveal one token per row per step and finish
+the current block before locating its first EOS in text order.

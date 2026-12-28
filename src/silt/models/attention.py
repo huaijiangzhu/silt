@@ -9,15 +9,28 @@ from torch.nn.attention.flex_attention import (
     flex_attention,
 )
 
-from silt.config import AutoregressiveConfig, ModelSettings
+from silt.config import TransformerConfig
 from silt.data import SequencePacking
 from silt.data.diffusion import BlockPacking
 from silt.models.rotary_position_embedding import apply_rope
+
+type AttentionMask = torch.Tensor | BlockMask
 
 compiled_create_block_mask = torch.compile(
     create_block_mask, dynamic=True, fullgraph=True
 )
 compiled_flex_attention = torch.compile(flex_attention, dynamic=True, fullgraph=True)
+
+
+def build_batched_attention_mask(
+    position_ids: torch.Tensor, tokens_per_block: int
+) -> torch.Tensor:
+    """Let each token see its own block and every preceding block.
+
+    BOS is position zero in the first block. With one token per block the mask is lower triangular.
+    """
+    block_ids = position_ids // tokens_per_block
+    return block_ids[:, None] >= block_ids[None, :]
 
 
 def build_packed_attention_mask(packing: SequencePacking | BlockPacking) -> BlockMask:
@@ -40,16 +53,12 @@ def build_packed_attention_mask(packing: SequencePacking | BlockPacking) -> Bloc
 
 
 class FullAttention(nn.Module):
-    """Attend within a single sample, causally for next-token models."""
+    """Apply the supplied visibility mask to all attention heads."""
 
-    def __init__(self, config: ModelSettings) -> None:
+    def __init__(self, config: TransformerConfig) -> None:
         """Project queries, keys and values together, then mix the heads."""
         super().__init__()
         width = config.n_embd
-        self.tokens_per_block = (
-            1 if isinstance(config, AutoregressiveConfig) else config.tokens_per_block
-        )
-        self.causal = self.tokens_per_block == 1
         self.num_heads = config.n_head
         self.qkv = nn.Linear(width, 3 * width, bias=False)
         self.proj = nn.Linear(width, width, bias=False)
@@ -59,35 +68,32 @@ class FullAttention(nn.Module):
         self,
         x: torch.Tensor,
         rotations: torch.Tensor,
-        block_mask: BlockMask | None = None,
+        attention_mask: AttentionMask,
     ) -> torch.Tensor:
         """Apply attention within each row or packed segment."""
         qkv = self.qkv(x).view(*x.shape[:-1], 3, self.num_heads, -1)
         query, key, value = qkv.unbind(-3)
         query = apply_rope(query, rotations)
         key = apply_rope(key, rotations)
-        if block_mask is None:
-            attended = self._apply_batched_attention(query, key, value)
+        if isinstance(attention_mask, BlockMask):
+            attended = self._apply_packed_attention(query, key, value, attention_mask)
         else:
-            attended = self._apply_packed_attention(query, key, value, block_mask)
+            attended = self._apply_batched_attention(query, key, value, attention_mask)
         return self.drop(self.proj(attended.flatten(-2)))
 
+    @staticmethod
     def _apply_batched_attention(
-        self, query: torch.Tensor, key: torch.Tensor, value: torch.Tensor
+        query: torch.Tensor,
+        key: torch.Tensor,
+        value: torch.Tensor,
+        attention_mask: torch.Tensor,
     ) -> torch.Tensor:
         """Apply SDPA to [batch, sequence, heads, channels] projections."""
-        allowed = None
-        if not self.causal:
-            positions = torch.arange(query.size(1), device=query.device)
-            # BOS at position zero occupies its own block before block zero.
-            blocks = (positions - 1) // self.tokens_per_block
-            allowed = blocks[:, None] >= blocks[None, :]
         attended = F.scaled_dot_product_attention(
             query.transpose(1, 2),
             key.transpose(1, 2),
             value.transpose(1, 2),
-            attn_mask=allowed,
-            is_causal=self.causal,
+            attn_mask=attention_mask,
         )
         return attended.transpose(1, 2)
 
@@ -96,9 +102,9 @@ class FullAttention(nn.Module):
         query: torch.Tensor,
         key: torch.Tensor,
         value: torch.Tensor,
-        block_mask: BlockMask,
+        attention_mask: BlockMask,
     ) -> torch.Tensor:
         """Run FlexAttention on one packed stream in [batch, heads, tokens, channels] order."""
         q, k, v = (x.transpose(0, 1).unsqueeze(0) for x in (query, key, value))
-        attended = compiled_flex_attention(q, k, v, block_mask=block_mask)
+        attended = compiled_flex_attention(q, k, v, block_mask=attention_mask)
         return attended.squeeze(0).transpose(0, 1)
