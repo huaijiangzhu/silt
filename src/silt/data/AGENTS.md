@@ -14,37 +14,47 @@ One Lance table, `datasets/documents.lance`, stores `id`, `source`, `timestamp` 
 `--source all` for the entire snapshot. Lance filters by source and loads only
 the selected source labels and texts into memory, in table order.
 
-Training holds out 5% of distinct documents by default, rounded down with a minimum of one.
-Exact copies stay together. The training split determines the Unicode BPE
-vocabulary before epoch sampling.
+## Split and vocabulary
 
-`load_training_data` in `pipeline.py` builds the training iterator and a stable
-validation loader per source from the same split. `DocumentDataset` caches each
-complete tokenized document once, including BOS and EOS. Select documents
-before calling `split_into_samples`. Consecutive samples share one boundary
-token so every transition occurs once per selected document. The batch sampler
-shuffles whole samples and greedily fills a token budget. The collator shifts
-inputs and targets within each sample before concatenation. Positions restart
-at zero and sample offsets delimit the original samples.
-For AR, the local position gives the distance to the first visible key. The collator does not pad.
+`load_training_data` in `pipeline.py` holds out 5% of distinct texts by default,
+rounded down with a minimum of one. Exact copies stay together across sources.
+Fit one shared Unicode BPE on all training texts before grouping by source.
+`DocumentDataset` caches each complete tokenized document with BOS and EOS.
 
-## Sampling a mixture
+## Training mixture
 
-Both presets apply `source_weights` only to the sources selected with
-`--source`. At the start of each epoch, each training
-document is kept independently with probability
-`source_weight / frequency ** frequency_exponent`. Frequency counts exact text
-matches across the selected training sources. Both presets use an exponent
-of 0.5 and a weight of 0.5 for chat messages. Each of 16 identical chat messages
-has a 1 in 8 chance of being kept, for an average of two per epoch.
+1. `sample_documents` independently repeats shuffled passes over one source.
+   Each copy is kept with probability `frequency ** -frequency_exponent`.
+   Count exact matches within this source's training split. With exponent 0.5
+   each of 16 copies has a 1 in 4 chance of being kept. If a pass would be
+   empty, draw one document according to the same probabilities.
+2. `pack_sequences` consumes exactly `sequence_length` next-token targets from
+   a source at a time. Keep filling across passes, including for tiny sources.
+   A sequence holds views of the original documents. Split at the remaining
+   capacity and at the model's per-sample limit. Carry the last target into
+   the next view as input. Never insert BOS or EOS at a cut.
+3. `mix_datasets` draws one source per sequence using positive relative
+   `source_weights`. Only sources with training texts participate. Unspecified
+   sources get weight 1. Only advance the chosen stream. Use a dedicated RNG
+   for the source choices and one RNG per source for document sampling.
+4. `create_dataloader` combines whole sequences up to `tokens_per_batch`.
+   `collate_packed_batch` shifts each view independently, then flattens
+   the batch. Each view restarts positions at zero and has its own attention
+   segment. There is no training padding or cross-document target.
 
-Unspecified weights default to 1 and the default exponent is 0. Every sample
-from a selected document participates in the epoch, even when shuffled into
-different batches. Sampling leaves validation and the vocabulary unchanged.
-A separate seeded generator controls document selection.
+The presets draw eight 256-target sequences for each 2,048-target update.
+With only the two configured sources selected, their expected target shares
+are 30% and 70%. Individual batches fluctuate. Adding sources changes the
+normalization. Small sources repeat more often for a given token budget.
+Inspect cumulative `tokens_by_source` in the run metrics to verify realized
+shares. Counts refer to original targets before diffusion masking.
 
-When changing the sampler or collator, test that a long document contributes
-one EOS target and that no target crosses a sample boundary.
+## Validation
+
+Keep validation finite and in snapshot order per source. Split at the model's
+sample limit and greedily batch complete samples, including the partial tail.
+Do not resample, reweight, or split at training sequence boundaries. Test
+that every transition including EOS appears exactly once.
 
 ## Mixed block batches
 

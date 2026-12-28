@@ -11,7 +11,8 @@ Check the relevant local guidance for changes to [data](data/AGENTS.md),
 `eval_interval_tokens` for the schedule. Validation runs after updates that
 cross an interval and at the end. Training stops after the first complete
 batch that reaches or exceeds the threshold. The learning rate schedule stops
-at the threshold and metrics record the actual number of targets processed.
+at the threshold. Metrics record cumulative target counts in `tokens_seen`
+and `tokens_by_source` before corruption. The source counts sum to the total.
 Split documents before sampling. Fit BPE on the training split. New presets
 require explicit Unicode BPE settings.
 

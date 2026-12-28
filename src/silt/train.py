@@ -4,6 +4,7 @@ import argparse
 import math
 import os
 import time
+from collections import Counter
 from pathlib import Path
 
 import torch
@@ -113,6 +114,7 @@ def train(args: argparse.Namespace) -> None:
     noise_rng = torch.Generator().manual_seed(config.seed + 3)
     best = float("inf")
     tokens_seen = 0
+    tokens_by_source: Counter[str] = Counter()
     next_eval = config.eval_interval_tokens
     start = interval_start = time.monotonic()
     total = torch.zeros((), device="cuda")
@@ -120,6 +122,7 @@ def train(args: argparse.Namespace) -> None:
     for step, batch in enumerate(data.training_batches, 1):
         n = batch.target_ids.numel()
         tokens_seen += n
+        tokens_by_source.update(batch.tokens_by_source)
         lr = learning_rate(config, tokens_seen)
         for group in optimizer.param_groups:
             group["lr"] = lr
@@ -145,6 +148,7 @@ def train(args: argparse.Namespace) -> None:
             record = {
                 "step": step,
                 "tokens_seen": tokens_seen,
+                "tokens_by_source": dict(tokens_by_source),
                 "tokens_per_second": count / elapsed,
                 "train_loss": train_loss,
                 "val_loss": val,

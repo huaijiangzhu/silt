@@ -30,6 +30,7 @@
   "max_grad_norm": 1.0,
   "num_threads": 4,
   "precision": "bf16",
+  "sequence_length": 64,
   "tokens_per_batch": 128,
   "max_training_tokens": 1280,
   "warmup_tokens": 128,

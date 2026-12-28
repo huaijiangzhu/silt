@@ -37,6 +37,7 @@ class ConfigTest(unittest.TestCase):
         """Only shifted AR can predict a target from the last input position."""
         preset = json.loads(TINY_CONFIG_PATH.read_text())
         context = preset["model"]["context_length"]
+        preset["sequence_length"] = context - 1
         preset["tokens_per_batch"] = context - 1
         with self.assertRaisesRegex(ValidationError, "tokens_per_batch"):
             TrainingConfig.model_validate(preset)
@@ -50,6 +51,16 @@ class ConfigTest(unittest.TestCase):
         preset["tokens_per_batch"] -= 1
         with self.assertRaisesRegex(ValidationError, "tokens_per_batch"):
             TrainingConfig.model_validate(preset)
+
+    def test_fixed_length_sequences(self) -> None:
+        """Every training batch must hold an integral number of sequences."""
+        preset = json.loads(TINY_CONFIG_PATH.read_text())
+        preset.pop("sequence_length")
+        config = TrainingConfig.model_validate(preset)
+        self.assertEqual(config.sequence_length, config.model.context_length)
+        for length in (0, -1, 1.5, True, 17, 256):
+            with self.subTest(length=length), self.assertRaises(ValidationError):
+                TrainingConfig.model_validate({**preset, "sequence_length": length})
 
     def test_rotary_settings(self) -> None:
         """Require channel pairs within each head and a valid frequency base."""
@@ -98,7 +109,7 @@ class ConfigTest(unittest.TestCase):
             TrainingConfig.model_validate(settings)
 
     def test_mixture_settings(self) -> None:
-        """Reject weights outside the range for independent document draws."""
+        """Allow any finite positive relative weight for a source."""
         values = json.loads(TINY_CONFIG_PATH.read_text())
         config = TrainingConfig.model_validate(values)
         self.assertEqual(config.frequency_exponent, 0)
@@ -106,7 +117,10 @@ class ConfigTest(unittest.TestCase):
         for value in (-0.1, 1.1):
             with self.assertRaises(ValidationError):
                 TrainingConfig.model_validate({**values, "frequency_exponent": value})
-        for value in (0, -1, 1.5, float("nan")):
+        weights = {"a": 3, "b": 7}
+        weighted = TrainingConfig.model_validate({**values, "source_weights": weights})
+        self.assertEqual(weighted.source_weights, weights)
+        for value in (0, -1, True, float("inf"), float("nan")):
             with self.assertRaises(ValidationError):
                 TrainingConfig.model_validate(
                     {**values, "source_weights": {"a": value}}

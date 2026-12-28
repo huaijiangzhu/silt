@@ -1,77 +1,64 @@
-"""Select whole documents, then shuffle and batch their samples by target count."""
+"""Draw documents within a source and mix equal-length sequences across sources."""
 
 from collections import Counter
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 
 import torch
-from torch.utils.data import Dataset, Sampler, Subset
+
+from silt.data.dataset import DocumentDataset
 
 
-def keep_probabilities(
-    rows: Sequence[tuple[str, str]],
-    frequency_exponent: float,
-    source_weights: dict[str, float],
-) -> torch.Tensor:
-    """Discount exact copies across all training sources, then scale each source."""
-    counts = Counter(text for _, text in rows)
+def keep_probabilities(texts: Sequence[str], frequency_exponent: float) -> torch.Tensor:
+    """Discount exact duplicates within one training source."""
+    counts = Counter(texts)
     return torch.tensor(
-        [
-            source_weights.get(source, 1.0) * counts[text] ** (-frequency_exponent)
-            for source, text in rows
-        ],
-        dtype=torch.float64,
+        [counts[text] ** (-frequency_exponent) for text in texts], dtype=torch.float64
     )
 
 
 def sample_documents(
-    documents: Dataset[torch.Tensor],
-    probabilities: torch.Tensor,
-    rng: torch.Generator,
-) -> Subset[torch.Tensor]:
-    """Keep each document independently, drawing at least one per epoch."""
-    if probabilities.shape != (len(documents),):
-        raise ValueError("Expected one keep probability per document")
-    selected = torch.bernoulli(probabilities, generator=rng).nonzero().flatten()
-    if not selected.numel():
-        selected = torch.multinomial(probabilities, 1, generator=rng)
-    return Subset(documents, selected.tolist())
-
-
-class TokenBatchSampler(Sampler[list[int]]):
-    """Pack shuffled whole samples greedily under a target-token cap."""
-
-    def __init__(
-        self,
-        samples: Sequence[torch.Tensor],
-        tokens_per_batch: int,
-        rng: torch.Generator | None = None,
-    ) -> None:
-        """Cache prediction lengths, excluding each sample's extra input token."""
-        self.lengths = [len(sample) - 1 for sample in samples]
-        if tokens_per_batch < 1 or any(
-            not 1 <= n <= tokens_per_batch for n in self.lengths
-        ):
-            raise ValueError("Each sample must fit the positive batch budget")
-        self.tokens_per_batch = tokens_per_batch
-        self.rng = rng
-
-    def __iter__(self) -> Iterator[list[int]]:
-        """Keep validation order fixed and emit the partial tail once."""
-        size = len(self.lengths)
-        indices = (
-            range(size)
-            if self.rng is None
-            else torch.randperm(size, generator=self.rng).tolist()
+    documents: DocumentDataset, *, probabilities: torch.Tensor, rng: torch.Generator
+) -> Iterator[torch.Tensor]:
+    """Repeat independently shuffled passes over the retained whole documents."""
+    if not len(documents) or probabilities.shape != (len(documents),):
+        raise ValueError(
+            "Expected one keep probability per document in a nonempty source"
         )
-        batch = []
-        count = 0
-        for index in indices:
-            length = self.lengths[index]
-            if count + length > self.tokens_per_batch:
-                yield batch
-                batch = []
-                count = 0
-            batch.append(index)
-            count += length
-        if batch:
-            yield batch
+    while True:
+        selected = torch.bernoulli(probabilities, generator=rng).nonzero().flatten()
+        if not selected.numel():
+            # Ensure a tiny source makes progress even if every draw was rejected.
+            selected = torch.multinomial(probabilities, 1, generator=rng)
+        order = torch.randperm(len(selected), generator=rng)
+        for index in selected[order].tolist():
+            yield documents[index]
+
+
+def mix_datasets[T](
+    datasets: Mapping[str, Iterator[T]],
+    *,
+    weights: Mapping[str, float],
+    rng: torch.Generator,
+) -> Iterator[tuple[str, T]]:
+    """Draw a source by relative weight and advance only its stream."""
+    if not datasets:
+        raise ValueError("Need at least one training source")
+    names = sorted(datasets)
+    relative = torch.tensor(
+        [weights.get(name, 1.0) for name in names], dtype=torch.float64
+    )
+    if not torch.isfinite(relative).all() or (relative <= 0).any():
+        raise ValueError("Source weights must be positive and finite")
+    # Batch the source draws without pulling any sequences ahead of time.
+    draws_per_call = 1024
+    while True:
+        choices = torch.multinomial(
+            relative, draws_per_call, replacement=True, generator=rng
+        )
+        for index in choices.tolist():
+            name = names[index]
+            try:
+                item = next(datasets[name])
+            except StopIteration as exc:
+                raise ValueError(f"Training source {name!r} was exhausted") from exc
+            yield name, item

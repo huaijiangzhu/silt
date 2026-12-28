@@ -10,11 +10,11 @@ from torch.utils.data import DataLoader
 
 from silt.config import TrainingConfig
 from silt.data.collator import PackedBatch
-from silt.data.dataloader import create_dataloader, iter_training_batches
+from silt.data.dataloader import create_dataloader, create_validation_dataloader
 from silt.data.dataset import DocumentDataset
 from silt.data.documents import load_source_documents, split_documents
-from silt.data.packing import split_into_samples
-from silt.data.sampler import keep_probabilities
+from silt.data.packing import pack_sequences
+from silt.data.sampler import keep_probabilities, mix_datasets, sample_documents
 from silt.tokenizers import Tokenizer, fit_tokenizer
 
 
@@ -44,33 +44,43 @@ def load_training_data(
         rng=torch.Generator().manual_seed(config.seed),
     )
     held_out = set(val_texts)
+    training = defaultdict(list)
     validation = defaultdict(list)
-    for source_name, text in rows:
+    for name, text in rows:
         if text in held_out:
-            validation[source_name].append(text)
-
-    probabilities = None
-    if config.frequency_exponent or config.source_weights:
-        probabilities = keep_probabilities(
-            [row for row in rows if row[1] not in held_out],
-            config.frequency_exponent,
-            config.source_weights,
-        )
+            validation[name].append(text)
+        else:
+            training[name].append(text)
 
     tokenizer = fit_tokenizer(config.tokenizer, train_texts)
     max_targets = config.model.max_targets_per_sample
-    training_batches = iter_training_batches(
-        DocumentDataset(train_texts, tokenizer),
-        max_targets_per_sample=max_targets,
-        tokens_per_batch=config.tokens_per_batch,
-        probabilities=probabilities,
-        shuffle_rng=torch.Generator().manual_seed(config.seed + 1),
-        sampling_rng=torch.Generator().manual_seed(config.seed + 2),
+    # Source draws, per-source document order and diffusion noise use separate RNGs.
+    streams = {}
+    for index, name in enumerate(sorted(training)):
+        texts = training[name]
+        documents = sample_documents(
+            DocumentDataset(texts, tokenizer),
+            probabilities=keep_probabilities(texts, config.frequency_exponent),
+            rng=torch.Generator().manual_seed(config.seed + 4 + index),
+        )
+        streams[name] = pack_sequences(
+            documents,
+            sequence_length=config.sequence_length,
+            max_targets_per_sample=max_targets,
+        )
+    mixture = mix_datasets(
+        streams,
+        weights=config.source_weights,
+        rng=torch.Generator().manual_seed(config.seed + 1),
+    )
+    training_batches = create_dataloader(
+        mixture, tokens_per_batch=config.tokens_per_batch
     )
     validation_loaders = {
-        name: create_dataloader(
-            split_into_samples(DocumentDataset(texts, tokenizer), max_targets),
-            config.tokens_per_batch,
+        name: create_validation_dataloader(
+            DocumentDataset(texts, tokenizer),
+            max_targets_per_sample=max_targets,
+            tokens_per_batch=config.tokens_per_batch,
         )
         for name, texts in validation.items()
     }
