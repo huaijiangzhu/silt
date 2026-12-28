@@ -17,8 +17,12 @@ the selected source labels and texts into memory, in table order.
 Training holds out 5% of distinct documents by default, rounded down with a minimum of one.
 Exact copies stay together. The training split determines the Unicode BPE
 vocabulary before epoch sampling.
-`DocumentDataset` splits each document into samples with one shared boundary
-token so every transition occurs once per selected document. The sampler
+
+`load_training_data` in `pipeline.py` builds the training iterator and a stable
+validation loader per source from the same split. `DocumentDataset` caches each
+complete tokenized document once, including BOS and EOS. Select documents
+before calling `split_into_samples`. Consecutive samples share one boundary
+token so every transition occurs once per selected document. The batch sampler
 shuffles whole samples and greedily fills a token budget. The collator shifts
 inputs and targets within each sample before concatenation. Positions restart
 at zero and sample offsets delimit the original samples.
@@ -34,9 +38,10 @@ matches across the selected training sources. Both presets use an exponent
 of 0.5 and a weight of 0.5 for chat messages. Each of 16 identical chat messages
 has a 1 in 8 chance of being kept, for an average of two per epoch.
 
-Unspecified weights default to 1 and the default exponent is 0. Sampling keeps
-all samples from a selected document together and leaves the validation set and
-vocabulary unchanged. A separate seeded generator controls document selection.
+Unspecified weights default to 1 and the default exponent is 0. Every sample
+from a selected document participates in the epoch, even when shuffled into
+different batches. Sampling leaves validation and the vocabulary unchanged.
+A separate seeded generator controls document selection.
 
 When changing the sampler or collator, test that a long document contributes
 one EOS target and that no target crosses a sample boundary.

@@ -1,6 +1,5 @@
 """Read a Lance snapshot and split whole documents before tokenization."""
 
-from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -57,19 +56,3 @@ def split_documents(
         else:
             train.append(document)
     return train, val
-
-
-def keep_probabilities(
-    rows: Sequence[tuple[str, str]],
-    frequency_exponent: float,
-    source_weights: dict[str, float],
-) -> torch.Tensor:
-    """Discount exact copies across all training sources, then scale each source."""
-    counts = Counter(text for _, text in rows)
-    return torch.tensor(
-        [
-            source_weights.get(source, 1.0) * counts[text] ** (-frequency_exponent)
-            for source, text in rows
-        ],
-        dtype=torch.float64,
-    )

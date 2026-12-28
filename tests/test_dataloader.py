@@ -7,10 +7,11 @@ from silt.data import (
     TokenBatchSampler,
     collate_packed_batch,
     create_dataloader,
+    split_into_samples,
 )
+from silt.data.dataloader import iter_training_batches
 from silt.data.documents import split_documents
 from silt.tokenizers import SpecialToken, UnicodeBPE
-from silt.train import repeat_epochs
 
 
 class DataLoaderTest(unittest.TestCase):
@@ -43,10 +44,11 @@ class DataLoaderTest(unittest.TestCase):
     def test_token_sampler(self) -> None:
         """Cover exact boundaries, partial tails and oversize samples."""
         docs = ["ab", "c", "de", "fgh"]
-        dataset = DocumentDataset(docs, UnicodeBPE(list("abcdefgh"), []), 4)
-        self.assertEqual(list(TokenBatchSampler(dataset, 5)), [[0, 1], [2], [3]])
+        dataset = DocumentDataset(docs, UnicodeBPE(list("abcdefgh"), []))
+        samples = split_into_samples(dataset, 4)
+        self.assertEqual(list(TokenBatchSampler(samples, 5)), [[0, 1], [2], [3]])
         with self.assertRaises(ValueError):
-            TokenBatchSampler(dataset, 3)
+            TokenBatchSampler(samples, 3)
 
     def test_split_and_shuffle(self) -> None:
         """Check holdout size, epoch shuffling and stable validation order."""
@@ -56,13 +58,15 @@ class DataLoaderTest(unittest.TestCase):
         )
         self.assertEqual(len(val), 2)
         tokenizer = UnicodeBPE(list("0123456789"), [])
-        dataset = DocumentDataset(train, tokenizer, 8)
-        val_loader = create_dataloader(DocumentDataset(val, tokenizer, 8), 8)
+        samples = split_into_samples(DocumentDataset(train, tokenizer), 8)
+        val_loader = create_dataloader(
+            split_into_samples(DocumentDataset(val, tokenizer), 8), 8
+        )
 
         def epochs(seed: int) -> list[list[int]]:
             """Collect two passes with the same loader."""
             loader = create_dataloader(
-                dataset, 4, shuffle_rng=torch.Generator().manual_seed(seed)
+                samples, 4, shuffle_rng=torch.Generator().manual_seed(seed)
             )
             return [torch.cat([b.input_ids for b in loader]).tolist() for _ in range(2)]
 
@@ -79,11 +83,11 @@ class DataLoaderTest(unittest.TestCase):
         """Pack the selected document only, including its final target."""
         docs = ["abc", "d", "ef"]
         tokenizer = UnicodeBPE(list("abcdef"), [])
-        dataset = DocumentDataset(docs, tokenizer, 2)
-        selected = repeat_epochs(
-            dataset,
-            4,
-            torch.tensor([1.0, 0.0, 0.0]),
+        selected = iter_training_batches(
+            DocumentDataset(docs, tokenizer),
+            max_targets_per_sample=2,
+            tokens_per_batch=4,
+            probabilities=torch.tensor([1.0, 0.0, 0.0]),
             shuffle_rng=torch.Generator().manual_seed(43),
             sampling_rng=torch.Generator().manual_seed(44),
         )

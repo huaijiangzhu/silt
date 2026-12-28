@@ -5,7 +5,8 @@ from tempfile import TemporaryDirectory
 import lance
 import pyarrow as pa
 
-from silt.data.documents import keep_probabilities, load_documents
+from silt.data.documents import load_documents
+from silt.data.sampler import keep_probabilities
 
 
 class CorpusTest(unittest.TestCase):
