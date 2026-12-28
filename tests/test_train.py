@@ -56,8 +56,9 @@ class TrainingTest(unittest.TestCase):
                 str(path),
             )
             preset = json.loads(TINY_CONFIG_PATH.read_text())
-            preset["source_weights"] = {"unselected": 0.5}
+            preset["token_mixture"] = {"unselected": 0.5}
             preset["max_training_tokens"] = 657
+            preset["model"]["context_length"] = 21
             preset["tokens_per_batch"] = 84
             preset["model"]["tie_word_embeddings"] = False
             config_path = Path(tmp) / "untied.json"
@@ -89,10 +90,11 @@ class TrainingTest(unittest.TestCase):
                 for line in (run / "metrics.jsonl").read_text().splitlines()
             ]
             last = metrics[-1]
-            # Each number plus EOS gives two targets. Five epochs of 84 + 32
-            # targets leave 77 more, so the next full batch crosses the budget.
-            self.assertEqual(last["tokens_seen"], 664)
-            self.assertEqual(last["step"], 11)
+            # Eight full 84-target batches cross the 657-token threshold.
+            self.assertEqual(last["tokens_seen"], 672)
+            self.assertEqual(last["step"], 8)
+            self.assertEqual(sum(last["tokens_by_source"].values()), 672)
+            self.assertEqual(set(last["tokens_by_source"]), {"a", "b"})
             self.assertEqual(set(last["val_loss_by_source"]), {"a", "b"})
             self.assertAlmostEqual(
                 last["val_loss"], sum(last["val_loss_by_source"].values()) / 2

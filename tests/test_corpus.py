@@ -5,11 +5,11 @@ from tempfile import TemporaryDirectory
 import lance
 import pyarrow as pa
 
-from silt.data.documents import keep_probabilities, load_documents
+from silt.data.documents import load_documents
 
 
 class CorpusTest(unittest.TestCase):
-    """Check source selection and document frequencies."""
+    """Check source selection and snapshot pinning."""
 
     def test_source_selection(self) -> None:
         """Filter one snapshot without reordering rows or losing duplicates."""
@@ -34,12 +34,3 @@ class CorpusTest(unittest.TestCase):
             for invalid in ([], ["a", "all"], ["a", "missing"]):
                 with self.assertRaises(ValueError):
                     load_documents(path, source=invalid)
-
-    def test_mixture_probabilities(self) -> None:
-        """Count repeated texts across sources before applying source weights."""
-        rows = [("a", "x")] * 3 + [("b", "x"), ("a", "y"), ("b", "z")]
-        self.assertEqual(keep_probabilities(rows, 0, {}).tolist(), [1] * 6)
-        self.assertEqual(
-            keep_probabilities(rows, 0.5, {"a": 0.5}).tolist(),
-            [0.25, 0.25, 0.25, 0.5, 0.5, 1],
-        )

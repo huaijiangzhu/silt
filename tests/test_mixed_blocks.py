@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from torch.nn import functional as F
 
 from silt.config import AutoregressiveConfig, MixedBlockDiffusionConfig, TrainingConfig
-from silt.data import DocumentDataset, collate_packed_batch
+from silt.data import DocumentDataset, collate_packed_batch, split_into_samples
 from silt.data.diffusion import prepare_denoising_batch
 from silt.data.diffusion.blocks import pack_mixed_blocks, sample_block_sizes
 from silt.diffusion import denoising_loss
@@ -81,9 +81,11 @@ class MixedBlocksTest(unittest.TestCase):
         settings = config()
         tokenizer = UnicodeBPE(list("abc"), [])
         text = "abc" * 10
-        dataset = DocumentDataset([text], tokenizer, settings.max_targets_per_sample)
-        self.assertEqual([len(sample) for sample in dataset], [16, 16, 2])
-        batch = collate_packed_batch(list(dataset))
+        samples = split_into_samples(
+            DocumentDataset([text], tokenizer), settings.max_targets_per_sample
+        )
+        self.assertEqual([len(sample) for sample in samples], [16, 16, 2])
+        batch = collate_packed_batch(samples)
         self.assertEqual(batch.target_ids.tolist(), tokenizer.encode(text)[1:])
         self.assertEqual(batch.target_ids.tolist().count(SpecialToken.EOS), 1)
         for width in (4, 8):
@@ -96,7 +98,7 @@ class MixedBlocksTest(unittest.TestCase):
             first_targets = blocks.target_slots[batch.packing.sample_offsets[:-1]]
             torch.testing.assert_close(
                 blocks.input_ids[first_targets - 1],
-                torch.stack([s[0] for s in dataset]),
+                torch.stack([s[0] for s in samples]),
             )
             self.assertTrue((blocks.input_ids[blocks.target_slots] == 264).all())
 

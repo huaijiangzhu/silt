@@ -1,6 +1,6 @@
 """Shift next-token targets and pack variable-length sequences."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import torch
 
@@ -36,7 +36,7 @@ class SequencePacking:
         )
 
 
-def pack_sequences(lengths: torch.Tensor) -> SequencePacking:
+def build_sequence_packing(lengths: torch.Tensor) -> SequencePacking:
     """Restart positions at zero in each independent sequence."""
     offsets = cumulative_offsets(lengths)
     positions = torch.arange(int(offsets[-1])) - offsets[:-1].repeat_interleave(lengths)
@@ -50,6 +50,7 @@ class PackedBatch:
     input_ids: torch.Tensor
     target_ids: torch.Tensor
     packing: SequencePacking
+    tokens_by_source: dict[str, int] = field(default_factory=dict)
 
     def to(self, device: str) -> "PackedBatch":
         """Move the shifted tokens and their layout together."""
@@ -57,14 +58,18 @@ class PackedBatch:
             self.input_ids.to(device),
             self.target_ids.to(device),
             self.packing.to(device),
+            self.tokens_by_source,
         )
 
 
-def collate_packed_batch(samples: list[torch.Tensor]) -> PackedBatch:
+def collate_packed_batch(
+    samples: list[torch.Tensor], *, tokens_by_source: dict[str, int] | None = None
+) -> PackedBatch:
     """Shift inside each sample, then concatenate and restart positions at zero."""
     lengths = torch.tensor([len(s) - 1 for s in samples], dtype=torch.long)
     return PackedBatch(
         torch.cat([s[:-1] for s in samples]),
         torch.cat([s[1:] for s in samples]),
-        pack_sequences(lengths),
+        build_sequence_packing(lengths),
+        tokens_by_source or {},
     )

@@ -7,7 +7,7 @@ allowlist ignores new presets by default.
 Keep one preset per training objective. Name the file after `model.type`.
 The CLI defaults to `configs/autoregressive.json`. Both presets use four
 layers, four heads, width 128, a 256-token context and BF16 on CUDA.
-Each run targets 50 million tokens with up to 2,048 targets per batch.
+Each run targets 50 million tokens with 2,048 targets per training batch.
 Use `tests/fixtures/tiny.json` for short integration tests.
 
 All models use rotary position embeddings. Set `model.rope_theta` to a finite
@@ -18,10 +18,17 @@ channels per head.
 See [sampling](../src/silt/data/AGENTS.md) and
 [tokenizer settings](../src/silt/tokenizers/AGENTS.md).
 
-`tokens_per_batch` must cover the maximum target count of one sample.
-At context length 256 this is 256 for pure AR and 255 for mixed diffusion,
-which includes BOS or a carry token in the first block. Use target tokens
-for warmup, evaluation intervals and the training budget.
+`token_mixture` sets the expected share of training targets per source.
+Normalize positive relative weights over selected sources with training data.
+Each unspecified source gets weight 1. Use `frequency_exponent` for duplicate
+downsampling within each source.
+
+Each source supplies `model.context_length` targets at a time. Set
+`tokens_per_batch` to a positive multiple of `model.context_length`.
+`model.context_length` limits the size of an independent attention segment.
+At context length 256 each sample can have 256 targets for pure AR and 255
+for mixed diffusion, which includes BOS or a carry token in the first block.
+Use target tokens for warmup, evaluation intervals and the training budget.
 
 Set `model.type` to `autoregressive` or `mixed_block_diffusion`.
 Use `configs/mixed_block_diffusion.json` for mixed training. Set

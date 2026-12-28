@@ -4,9 +4,10 @@ import json
 from pathlib import Path
 from typing import Self
 
+from pydantic import TypeAdapter
 from safetensors.torch import load_file, save_file
 
-from silt.config import TrainingConfig
+from silt.config import ModelConfig, TrainingConfig
 from silt.models import LanguageModel, build_model
 from silt.tokenizers import Tokenizer, load_tokenizer, save_tokenizer
 
@@ -53,10 +54,10 @@ class CheckpointManager:
         return cls(run)
 
     def __init__(self, run: Path) -> None:
-        """Read the training preset and fitted vocabulary for this run."""
+        """Load the model and vocabulary settings independently of training options."""
         self.run = run
-        config = TrainingConfig.model_validate_json((run / "config.json").read_bytes())
-        self.model_config = config.model
+        config = json.loads((run / "config.json").read_bytes())
+        self.model_config = TypeAdapter(ModelConfig).validate_python(config["model"])
         self.tokenizer = load_tokenizer(run / "tokenizer.json")
 
     def _path(self, name: str) -> Path:

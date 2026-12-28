@@ -8,7 +8,7 @@ import lance
 import pyarrow as pa
 import torch
 
-from silt.data import DocumentDataset, create_dataloader
+from silt.data import DocumentDataset, create_validation_dataloader, split_into_samples
 from silt.data.documents import load_documents, split_documents
 from silt.tokenizers import SpecialToken, UnicodeBPE
 
@@ -16,30 +16,18 @@ from silt.tokenizers import SpecialToken, UnicodeBPE
 class DocumentDatasetTest(unittest.TestCase):
     """Check document sampling and transitions across sample boundaries."""
 
-    def test_document_sampling(self) -> None:
-        """Resample every epoch without dropping parts of long documents."""
-        docs = ["abcd"] * 24
-        dataset = DocumentDataset(docs, UnicodeBPE(list("abcd"), []), 2)
-        probabilities = torch.full((len(docs),), 0.5)
-
-        def epochs() -> list[list[int]]:
-            """Replay two draws with a dedicated generator."""
-            rng = torch.Generator().manual_seed(42)
-            return [
-                list(dataset.sample_documents(probabilities, rng).indices)
-                for _ in range(2)
-            ]
-
-        first, second = epochs()
-        self.assertEqual(epochs(), [first, second])
-        self.assertNotEqual(first, second)
-        for indices in (first, second):
-            self.assertEqual(len(indices), len(set(indices)))
-            counts = Counter(i // 3 for i in indices)
-            self.assertEqual(set(counts.values()), {3})
-        tiny = torch.full_like(probabilities, 1e-20)
-        subset = dataset.sample_documents(tiny, torch.Generator().manual_seed(42))
-        self.assertEqual(len(subset), 3)
+    def test_whole_documents(self) -> None:
+        """Preserve one cached token sequence per row even for repeated texts."""
+        tokenizer = UnicodeBPE(list("abcd"), [])
+        documents = DocumentDataset(["abcd", "a", "abcd"], tokenizer)
+        self.assertEqual(len(documents), 3)
+        self.assertIs(documents[0], documents[0])
+        self.assertEqual(documents[0].tolist(), tokenizer.encode("abcd"))
+        torch.testing.assert_close(documents[0], documents[2])
+        samples = split_into_samples(documents, max_targets_per_sample=2)
+        self.assertEqual([len(s) - 1 for s in samples], [2, 2, 1, 2, 2, 2, 1])
+        with self.assertRaises(ValueError):
+            split_into_samples(documents, max_targets_per_sample=0)
 
     def test_document_isolation(self) -> None:
         """Count every transition once without crossing document boundaries."""
@@ -71,8 +59,12 @@ class DocumentDatasetTest(unittest.TestCase):
         actual = Counter()
         for split in (train, val):
             starts = Counter()
-            dataset = DocumentDataset(split, tokenizer, max_targets_per_sample=2)
-            for batch in create_dataloader(dataset, 3):
+            loader = create_validation_dataloader(
+                DocumentDataset(split, tokenizer),
+                max_targets_per_sample=2,
+                tokens_per_batch=3,
+            )
+            for batch in loader:
                 self.assertLessEqual(
                     batch.packing.sample_offsets.diff().max().item(), 2
                 )

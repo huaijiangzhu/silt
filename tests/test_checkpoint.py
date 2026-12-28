@@ -1,5 +1,6 @@
 """Run layout and round-trip tests for checkpoint I/O."""
 
+import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -9,6 +10,7 @@ from safetensors import safe_open
 
 from silt.checkpoint import CheckpointManager
 from silt.config import TrainingConfig
+from silt.generate import sample
 from silt.models import AutoregressiveModel
 from silt.tokenizers import UnicodeBPE, load_tokenizer, save_tokenizer
 from tests import TINY_CONFIG_PATH
@@ -28,6 +30,22 @@ class CheckpointTest(unittest.TestCase):
             self.assertIsInstance(restored, UnicodeBPE)
             self.assertEqual(tok.state_dict(), restored.state_dict())
             self.assertEqual(tok.encode(docs[0]), restored.encode(docs[0]))
+
+    def test_generation_needs_only_model_settings(self) -> None:
+        """Training data settings can change without invalidating saved weights."""
+        config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
+        tokenizer = UnicodeBPE.fit(["甲乙"], vocab_size=320, character_coverage=1)
+        with TemporaryDirectory() as tmp:
+            run = Path(tmp) / "run"
+            store = CheckpointManager.create(run, config, tokenizer, {})
+            model = AutoregressiveModel(
+                store.model_config, vocab_size=tokenizer.vocab_size
+            )
+            store.save_model(model, name="best", step=1)
+            (run / "config.json").write_text(
+                json.dumps({"model": config.model.model_dump()})
+            )
+            self.assertEqual(len(sample(run, 1)), 1)
 
     def test_shared_state(self) -> None:
         """Keep best and last independent while sharing the fitted tokenizer."""

@@ -1,7 +1,7 @@
 # Documents and batches
 
 Keep the split deterministic for a fixed snapshot and seed. Fit the tokenizer
-before sampling so changing source weights leaves the vocabulary unchanged.
+before sampling so changing the token mixture leaves the vocabulary unchanged.
 
 The `silt.data` package in `src/silt/data/` handles documents, sampling and
 batching. Keep local files under the ignored `datasets/` directory. For an
@@ -14,32 +14,48 @@ One Lance table, `datasets/documents.lance`, stores `id`, `source`, `timestamp` 
 `--source all` for the entire snapshot. Lance filters by source and loads only
 the selected source labels and texts into memory, in table order.
 
-Training holds out 5% of distinct documents by default, rounded down with a minimum of one.
-Exact copies stay together. The training split determines the Unicode BPE
-vocabulary before epoch sampling.
-`DocumentDataset` splits each document into samples with one shared boundary
-token so every transition occurs once per selected document. The sampler
-shuffles whole samples and greedily fills a token budget. The collator shifts
-inputs and targets within each sample before concatenation. Positions restart
-at zero and sample offsets delimit the original samples.
-For AR, the local position gives the distance to the first visible key. The collator does not pad.
+## Split and vocabulary
 
-## Sampling a mixture
+`load_training_data` in `pipeline.py` holds out 5% of distinct texts by default,
+rounded down with a minimum of one. Exact copies stay together across sources.
+Fit one shared Unicode BPE on all training texts before grouping by source.
+`DocumentDataset` caches each complete tokenized document with BOS and EOS.
 
-Both presets apply `source_weights` only to the sources selected with
-`--source`. At the start of each epoch, each training
-document is kept independently with probability
-`source_weight / frequency ** frequency_exponent`. Frequency counts exact text
-matches across the selected training sources. Both presets use an exponent
-of 0.5 and a weight of 0.5 for chat messages. Each of 16 identical chat messages
-has a 1 in 8 chance of being kept, for an average of two per epoch.
+## Training mixture
 
-Unspecified weights default to 1 and the default exponent is 0. Sampling keeps
-all samples from a selected document together and leaves the validation set and
-vocabulary unchanged. A separate seeded generator controls document selection.
+1. `sample_documents` independently repeats shuffled passes over one source.
+   Each copy is kept with probability `frequency ** -frequency_exponent`.
+   Count exact matches within this source's training split. With exponent 0.5
+   each of 16 copies has a 1 in 4 chance of being kept. If a pass would be
+   empty, draw one document according to the same probabilities.
+2. `pack_sequences` fills groups of exactly `model.context_length` targets
+   within each source. Keep filling across passes, including for tiny sources.
+   A group holds views of the original documents. Split at the remaining
+   capacity and at the model's per-sample limit. Carry the last target into
+   the next view as input. Never insert BOS or EOS at a cut.
+3. `mix_datasets` selects one source per group according to `token_mixture`.
+   Normalize weights across sources with training texts. Unspecified sources
+   get weight 1. Only advance the chosen stream. Use a dedicated RNG for
+   source selection and one RNG per source for document sampling.
+4. `create_dataloader` combines `tokens_per_batch / model.context_length`
+   groups without further cuts. `collate_packed_batch` shifts each view
+   independently, then flattens the batch. Each view restarts positions
+   at zero and has its own attention segment. There is no training padding
+   or cross-document target.
 
-When changing the sampler or collator, test that a long document contributes
-one EOS target and that no target crosses a sample boundary.
+The presets combine eight groups of 256 targets per 2,048-target update.
+With only the two configured sources selected, their expected target shares
+are 30% and 70%. Individual batches fluctuate. Adding sources changes the
+normalization. Small sources repeat more often for a given token budget.
+Inspect cumulative `tokens_by_source` in the run metrics to verify realized
+shares. Counts refer to original targets before diffusion masking.
+
+## Validation
+
+Keep validation finite and in snapshot order per source. Split at the model's
+sample limit and greedily batch complete samples, including the partial tail.
+Do not resample, reweight, or split at training group boundaries. Test
+that every transition including EOS appears exactly once.
 
 ## Mixed block batches
 
