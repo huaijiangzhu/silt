@@ -29,6 +29,16 @@ Each source supplies `model.context_length` targets at a time. Set
 At context length 256 each sample can have 256 targets for pure AR and 255
 for mixed diffusion, which includes BOS or a carry token in the first block.
 Use target tokens for warmup, evaluation intervals and the training budget.
+Both presets evaluate every 10 million targets and at the final update.
+Adjust `eval_interval_tokens` for shorter runs.
+
+The `split` policy is independent of the training seed. The presets use
+`predefined` with a seeded `random` policy for rows with no published label.
+Omit `split.unassigned` to require a published label on every selected row.
+For a fresh holdout set `split` to
+`{"type": "random", "validation_fraction": 0.05, "seed": 42}`.
+This draws from eligible training rows and leaves the published validation
+and test sets unused. Pin the snapshot and source selection for comparisons.
 
 Set `model.type` to `autoregressive` or `mixed_block_diffusion`.
 Use `configs/mixed_block_diffusion.json` for mixed training. Set

@@ -50,6 +50,7 @@ class TrainingTest(unittest.TestCase):
                 pa.table(
                     {
                         "source": ["a", "b"] * 30,
+                        "source_split": pa.nulls(60, pa.string()),
                         "text": [t for i in range(30) for t in (f"{i:02}", f"{i:02}")],
                     }
                 ),

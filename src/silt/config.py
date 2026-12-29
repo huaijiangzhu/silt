@@ -94,13 +94,35 @@ class UnicodeBPEConfig(BaseModel):
     preserve_emoji: StrictBool = False
 
 
+class RandomSplitConfig(BaseModel):
+    """Select a reproducible holdout independently of training randomness."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+    type: Literal["random"]
+    validation_fraction: float = Field(gt=0, lt=1, strict=True)
+    seed: int = Field(ge=0, lt=2**63, strict=True)
+
+
+class PredefinedSplitConfig(BaseModel):
+    """Use published labels, optionally splitting unlabeled documents separately."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    type: Literal["predefined"]
+    unassigned: RandomSplitConfig | None = None
+
+
+SplitConfig = Annotated[
+    PredefinedSplitConfig | RandomSplitConfig, Field(discriminator="type")
+]
+
+
 class TrainingConfig(BaseModel):
     """Validate the model, data split, optimizer and schedule together."""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     tokenizer: UnicodeBPEConfig
     model: ModelConfig
-    validation_fraction: float = Field(gt=0, lt=1)
+    split: SplitConfig
     precision: Literal["fp32", "bf16"]
     max_training_tokens: PositiveInt
     tokens_per_batch: PositiveInt

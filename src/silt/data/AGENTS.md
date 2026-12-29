@@ -8,17 +8,27 @@ batching. Keep local files under the ignored `datasets/` directory. For an
 existing checkout, rename the old root `data/` directory to `datasets/` if the
 destination does not already exist. Use `--data` for another Lance path.
 
-One Lance table, `datasets/documents.lance`, stores `id`, `source`, `timestamp` and
-`text` for all documents. Training defaults to the primary account. Pass
-`--source essay` for one source, `--source essay paper` for several, or
-`--source all` for the entire snapshot. Lance filters by source and loads only
-the selected source labels and texts into memory, in table order.
+One Lance table, `datasets/documents.lance`, stores `id`, `source`, `timestamp`,
+`text` and nullable `source_split`. Store the publisher's original split in
+`source_split` (`train`, `validation`, `test` or null). Keep the same source label
+across partitions. For example, select all three partitions of LCCC-base with
+`--source lccc_base`. Use `--source essay paper` for several sources and
+`--source all` for the whole snapshot.
 
 ## Split and vocabulary
 
-`load_training_data` in `pipeline.py` holds out 5% of distinct texts by default,
-rounded down with a minimum of one. Exact copies stay together across sources.
-Fit one shared Unicode BPE on all training texts before grouping by source.
+`documents.py` reads one pinned Lance snapshot. Require the `source_split`
+column even when every value is null. Migrate legacy split labels embedded
+in source names before training on those snapshots.
+
+`splits.py` applies the experiment's [split policy](../../../configs/AGENTS.md).
+Exact test matches take priority over validation, then training. Keep duplicates
+within a split in snapshot order. For random holdouts, sample distinct eligible
+texts across sources with the split seed, rounding down with a minimum of one.
+A lone distinct candidate stays in training if published validation exists.
+Reject empty training or validation sets. Test rows never reach evaluation.
+
+Fit one shared Unicode BPE on the resulting training texts only.
 `DocumentDataset` caches each complete tokenized document with BOS and EOS.
 
 ## Training mixture

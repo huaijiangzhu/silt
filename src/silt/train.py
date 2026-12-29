@@ -193,7 +193,7 @@ def main() -> None:
         "--source",
         nargs="+",
         default=["weibo"],
-        help="One or more source names, or 'all' for the entire snapshot (default: weibo)",
+        help="One or more training sources, or 'all' for all training sources (default: weibo)",
     )
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument(

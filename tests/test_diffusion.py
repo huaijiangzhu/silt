@@ -149,7 +149,14 @@ class DiffusionTest(unittest.TestCase):
             path, run = root / "data.lance", root / "run"
             texts = [f"今天 {i}！😂" for i in range(32)]
             lance.write_dataset(
-                pa.table({"source": ["a"] * 32, "text": texts}), str(path)
+                pa.table(
+                    {
+                        "source": ["a"] * 32,
+                        "text": texts,
+                        "source_split": pa.nulls(len(texts), pa.string()),
+                    }
+                ),
+                str(path),
             )
             settings = root / "config.json"
             settings.write_text(json.dumps(preset))

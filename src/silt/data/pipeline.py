@@ -1,6 +1,5 @@
 """Build the tokenizer and data loaders for one training run."""
 
-from collections import defaultdict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,9 +11,10 @@ from silt.config import TrainingConfig
 from silt.data.collator import PackedBatch
 from silt.data.dataloader import create_dataloader, create_validation_dataloader
 from silt.data.dataset import DocumentDataset
-from silt.data.documents import load_source_documents, split_documents
+from silt.data.documents import load_documents
 from silt.data.packing import pack_sequences
 from silt.data.sampler import keep_probabilities, mix_datasets, sample_documents
+from silt.data.splits import split_documents
 from silt.tokenizers import Tokenizer, fit_tokenizer
 
 
@@ -37,21 +37,12 @@ def load_training_data(
     config: TrainingConfig,
 ) -> TrainingData:
     """Split one snapshot and fit BPE before any training documents are sampled."""
-    rows, version = load_source_documents(path, source=source, version=version)
-    train_texts, val_texts = split_documents(
-        [text for _, text in rows],
-        validation_fraction=config.validation_fraction,
-        rng=torch.Generator().manual_seed(config.seed),
-    )
-    held_out = set(val_texts)
-    training = defaultdict(list)
-    validation = defaultdict(list)
-    for name, text in rows:
-        if text in held_out:
-            validation[name].append(text)
-        else:
-            training[name].append(text)
-
+    rows, version = load_documents(path, source=source, version=version)
+    splits = split_documents(rows, config.split)
+    del rows
+    training = splits.training
+    validation = splits.validation
+    train_texts = [text for texts in training.values() for text in texts]
     tokenizer = fit_tokenizer(config.tokenizer, train_texts)
     max_targets = config.model.max_targets_per_sample
     # Source draws, per-source document order and diffusion noise use separate RNGs.
@@ -88,6 +79,9 @@ def load_training_data(
         tokenizer=tokenizer,
         training_batches=training_batches,
         validation_loaders=validation_loaders,
-        document_counts={"train": len(train_texts), "val": len(val_texts)},
+        document_counts={
+            "train": len(train_texts),
+            "val": sum(map(len, validation.values())),
+        },
         version=version,
     )

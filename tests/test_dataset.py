@@ -8,8 +8,10 @@ import lance
 import pyarrow as pa
 import torch
 
+from silt.config import RandomSplitConfig
 from silt.data import DocumentDataset, create_validation_dataloader, split_into_samples
-from silt.data.documents import load_documents, split_documents
+from silt.data.documents import load_documents
+from silt.data.splits import split_documents
 from silt.tokenizers import SpecialToken, UnicodeBPE
 
 
@@ -39,16 +41,18 @@ class DocumentDatasetTest(unittest.TestCase):
                     {
                         "source": ["weibo"] * 4 + ["paper"],
                         "text": documents + ["ignored"],
+                        "source_split": pa.nulls(5, pa.string()),
                     }
                 ),
                 str(p),
             )
             loaded, version = load_documents(p, source="weibo")
-        self.assertEqual(loaded, documents)
+        self.assertEqual(loaded["text"].to_pylist(), documents)
         self.assertEqual(version, 1)
-        train, val = split_documents(
-            loaded, validation_fraction=0.05, rng=torch.Generator().manual_seed(42)
+        splits = split_documents(
+            loaded, RandomSplitConfig(type="random", validation_fraction=0.05, seed=42)
         )
+        train, val = splits.training["weibo"], splits.validation["weibo"]
         self.assertFalse(set(train) & set(val))
         tokenizer = UnicodeBPE(list("abcdez甲乙"), [])
         expected = Counter(
