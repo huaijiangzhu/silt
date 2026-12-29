@@ -29,18 +29,11 @@ class DocumentDataset(Dataset[torch.Tensor]):
 
 
 @dataclass
-class GroupStream[T](IterableDataset[SourceGroup]):
-    """Bind a stream factory and collator to one DataLoader worker."""
+class GroupStream(IterableDataset[SourceGroup]):
+    """Create a fresh group iterator for each PyTorch DataLoader pass."""
 
     iter_groups: Callable[[], Iterator[SourceGroup]]
-    collator: Callable[[list[SourceGroup], torch.Generator], T]
-    seed: int
 
     def __iter__(self) -> Iterator[SourceGroup]:
-        """Restart noise once per pass, even when PyTorch reuses the worker."""
-        self.noise_rng = torch.Generator().manual_seed(self.seed)
+        """Construct the stream in the process consuming the dataset."""
         return self.iter_groups()
-
-    def collate(self, groups: list[SourceGroup]) -> T:
-        """Use this pass's RNG for the groups PyTorch collected."""
-        return self.collator(groups, self.noise_rng)

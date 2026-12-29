@@ -18,16 +18,21 @@ from silt.data import ModelBatch, PackedBatch
 from silt.data.diffusion import DenoisingBatch
 from silt.data.pipeline import TrainingData, load_training_data
 from silt.diffusion import denoising_loss
-from silt.models import AutoregressiveModel, DiffusionModel, LanguageModel, build_model
+from silt.models import DiffusionModel, LanguageModel, build_model
+
+
+def summed_next_token_nll(model: LanguageModel, batch: PackedBatch) -> torch.Tensor:
+    """Score every target, including EOS, using only its causal prefix."""
+    logits = model(batch.input_ids, packing=batch.packing)
+    return F.cross_entropy(logits, batch.target_ids, reduction="sum")
 
 
 def summed_loss(model: LanguageModel, batch: ModelBatch) -> torch.Tensor:
     """Sum losses before normalizing by the number of original targets."""
     if isinstance(model, DiffusionModel) and isinstance(batch, DenoisingBatch):
         return denoising_loss(model, batch)
-    if isinstance(model, AutoregressiveModel) and isinstance(batch, PackedBatch):
-        logits = model(batch.input_ids, packing=batch.packing)
-        return F.cross_entropy(logits, batch.target_ids, reduction="sum")
+    if isinstance(batch, PackedBatch):
+        return summed_next_token_nll(model, batch)
     raise TypeError("Batch does not match the model objective")
 
 
@@ -36,7 +41,7 @@ def evaluate(
     model: LanguageModel,
     data: TrainingData,
 ) -> tuple[float, dict[str, float]]:
-    """Weight the combined validation loss by token count across sources."""
+    """Return token-weighted autoregressive NLL overall and per source."""
     model.eval()
     total, count = 0.0, 0
     by_source = {}
@@ -44,7 +49,9 @@ def evaluate(
         subtotal = torch.zeros((), device="cuda", dtype=torch.float64)
         size = 0
         for _, batch in batches:
-            subtotal += summed_loss(model, batch.to("cuda", non_blocking=True))
+            subtotal += summed_next_token_nll(
+                model, batch.to("cuda", non_blocking=True)
+            )
             size += batch.num_targets
         source_loss = subtotal.item()
         by_source[source] = source_loss / size
@@ -71,7 +78,7 @@ def train(args: argparse.Namespace) -> None:
         raise ValueError(
             "CUDA FlexAttention training requires at least 16 channels per head"
         )
-    torch.manual_seed(config.seed)
+    torch.manual_seed(config.seeds.model)
     torch.set_num_threads(config.num_threads)
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise RuntimeError("Packed training requires a CUDA GPU with BF16 support.")
@@ -146,6 +153,7 @@ def train(args: argparse.Namespace) -> None:
                 "tokens_per_second": count / elapsed,
                 "train_loss": train_loss,
                 "val_loss": val,
+                "val_perplexity": math.exp(val),
                 "val_loss_by_source": by_source,
                 "lr": lr,
                 "seconds": time.monotonic() - start,
@@ -153,8 +161,7 @@ def train(args: argparse.Namespace) -> None:
             }
             if isinstance(model, DiffusionModel):
                 record["objective"] = model.config.type
-            else:
-                record["val_perplexity"] = math.exp(val)
+
             checkpoints.log_metrics(record)
             if val < best:
                 checkpoints.save_model(model, name="best", step=step)

@@ -5,8 +5,8 @@ from unittest.mock import call, patch
 import torch
 
 from silt.data import (
-    BatchCollator,
     DocumentDataset,
+    collate_groups,
     collate_packed_batch,
     pack_sequences,
 )
@@ -119,8 +119,7 @@ class DataLoaderTest(unittest.TestCase):
         packed = pack_sequences(
             docs, context_length=4, max_targets_per_sample=3, split_to_fit=True
         )
-        collate = BatchCollator(mask_id=10, block_sizes=None)
-        batch = collate([("a", group) for group in packed], torch.Generator())
+        batch = collate_groups([("a", group) for group in packed])
         self.assertEqual(batch.input_ids.tolist(), [1, 4, 1, 5, 6, 7, 8, 9])
         self.assertEqual(batch.target_ids.tolist(), [4, 2, 5, 6, 7, 8, 9, 2])
         self.assertEqual(batch.packing.sample_offsets.tolist(), [0, 2, 4, 7, 8])

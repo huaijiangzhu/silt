@@ -64,14 +64,11 @@ def prepare_denoising_batch(
     mask_id: int,
     rng: torch.Generator,
     *,
-    block_sizes: int | tuple[int, ...],
+    block_sizes: tuple[int, ...],
 ) -> DenoisingBatch:
     """Score every shifted AR target and only masked targets in larger blocks."""
     count = len(batch.packing.sample_offsets) - 1
-    if isinstance(block_sizes, int):
-        widths = torch.full((count,), block_sizes)
-    else:
-        widths = sample_block_sizes(count, block_sizes, rng)
+    widths = sample_block_sizes(count, block_sizes, rng)
     blocks = pack_mixed_blocks(batch, widths, mask_id)
 
     # Width one already has shifted clean inputs. Give each AR target unit

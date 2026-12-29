@@ -13,6 +13,7 @@ from pydantic import (
     model_validator,
 )
 
+Seed = Annotated[int, Field(ge=0, lt=2**63, strict=True)]
 BlockSize = Annotated[int, Field(strict=True, gt=0)]
 
 
@@ -51,7 +52,7 @@ class AutoregressiveConfig(TransformerConfig):
 
 
 class MixedBlockDiffusionConfig(TransformerConfig, frozen=True):
-    """Train at sampled widths and validate and generate at one denoising width."""
+    """Train at sampled widths, score causal prefixes and denoise at one generation width."""
 
     type: Literal["mixed_block_diffusion"] = "mixed_block_diffusion"
     noise_type: Literal["masked"] = "masked"
@@ -101,7 +102,7 @@ class RandomSplitConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
     type: Literal["random"]
     validation_fraction: float = Field(gt=0, lt=1, strict=True)
-    seed: int = Field(ge=0, lt=2**63, strict=True)
+    seed: Seed
 
 
 class PredefinedSplitConfig(BaseModel):
@@ -125,6 +126,17 @@ class TokenizerTrainingConfig(BaseModel):
     split: SplitConfig
 
 
+class TrainingSeeds(BaseModel):
+    """Set reproducible random streams independently of the data split."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    model: Seed
+    data_loader: Seed
+    source_selection: Seed
+    document_order: Seed
+    diffusion_noise: Seed
+
+
 class TrainingConfig(BaseModel):
     """Validate the model, data split, optimizer and schedule together."""
 
@@ -135,7 +147,7 @@ class TrainingConfig(BaseModel):
     precision: Literal["fp32", "bf16"]
     max_training_tokens: PositiveInt
     tokens_per_batch: PositiveInt
-    seed: int = Field(ge=0, lt=2**63)
+    seeds: TrainingSeeds
     learning_rate: PositiveFloat
     min_learning_rate: float = Field(ge=0)
     weight_decay: float = Field(ge=0)

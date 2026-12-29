@@ -31,6 +31,24 @@ class ConfigTest(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 TrainingConfig.model_validate(values)
 
+    def test_training_seeds(self) -> None:
+        """Require an explicit integer seed for every training stream."""
+        preset = json.loads(TINY_CONFIG_PATH.read_text())
+        seeds = preset["seeds"]
+        for name in seeds:
+            for invalid in (None, True, -1, 2**63, "42"):
+                with (
+                    self.subTest(name=name, value=invalid),
+                    self.assertRaises(ValidationError),
+                ):
+                    TrainingConfig.model_validate(
+                        {**preset, "seeds": {**seeds, name: invalid}}
+                    )
+            with self.subTest(missing=name), self.assertRaises(ValidationError):
+                TrainingConfig.model_validate(
+                    {**preset, "seeds": {k: v for k, v in seeds.items() if k != name}}
+                )
+
     def test_training_steps(self) -> None:
         """Bound read-ahead by the final complete batch even for short runs."""
         preset = json.loads(TINY_CONFIG_PATH.read_text())

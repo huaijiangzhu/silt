@@ -77,21 +77,25 @@ def sample_mixture(
     pack: Packer,
     weights: Mapping[str, float],
     frequency_exponent: float,
-    seed: int,
+    source_selection_seed: int,
+    document_order_seed: int,
     num_groups: int,
 ) -> Iterator[SourceGroup]:
     """Mix independently shuffled sources until the requested group count."""
     streams = {}
-    for index, name in enumerate(sorted(sources)):
+    # Allocate consecutive document seeds in stable source order.
+    for seed, name in enumerate(sorted(sources), start=document_order_seed):
         documents = sources[name]
         draws = sample_documents(
             documents,
             probabilities=keep_probabilities(documents.texts, frequency_exponent),
-            rng=torch.Generator().manual_seed(seed + 4 + index),
+            rng=torch.Generator().manual_seed(seed),
         )
         streams[name] = pack(draws)
     mixture = mix_datasets(
-        streams, weights=weights, rng=torch.Generator().manual_seed(seed + 1)
+        streams,
+        weights=weights,
+        rng=torch.Generator().manual_seed(source_selection_seed),
     )
     yield from islice(mixture, num_groups)
 

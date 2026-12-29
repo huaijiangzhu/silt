@@ -43,7 +43,13 @@ passes. `num_threads` controls PyTorch CPU operations in the training process.
 Both presets evaluate every 10 million targets and at the final update.
 Adjust `eval_interval_tokens` for shorter runs.
 
-The `split` policy is independent of the training seed. The presets use
+The `seeds` object names the model, DataLoader, source selection, document
+order and diffusion noise streams. Both presets share the same values so
+you can switch objectives without changing the data seeds. Only mixed
+training reads `diffusion_noise`. Allocate consecutive document seeds
+starting at `document_order` in sorted source order.
+
+The `split` policy is independent of the training seeds. The presets use
 `predefined` with a seeded `random` policy for rows with no published label.
 Omit `split.unassigned` to require a published label on every selected row.
 For a fresh holdout set `split` to
@@ -56,7 +62,7 @@ Use `configs/mixed_block_diffusion.json` for mixed training. Set
 `training_block_sizes` to a nonempty list of distinct positive integers
 that divide `context_length`. Width 1 selects next-token prediction.
 Choose a width above 1 from the same list for `tokens_per_block`, the
-validation and generation width. A list with one width trains at that
-fixed size. Diffusion settings are immutable after parsing.
+generation width. Validation always scores next-token predictions. A list
+with one width trains at that fixed size. Diffusion settings are immutable after parsing.
 
 See [masking and loss](../src/silt/AGENTS.md#mixed-block-diffusion).

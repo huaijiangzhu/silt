@@ -1,6 +1,6 @@
 """Choose sampling, packing and noise policies for one training run."""
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import partial
 from itertools import chain
@@ -10,10 +10,18 @@ import torch
 from torch.utils.data import DataLoader
 
 from silt.config import MixedBlockDiffusionConfig, TrainingConfig
-from silt.data.collator import BatchCollator, ModelBatch
+from silt.data.collator import (
+    DenoisingCollator,
+    ModelBatch,
+    collate_by_source,
+    collate_groups,
+)
 from silt.data.dataset import DocumentDataset, GroupStream
-from silt.data.packing import pack_sequences
-from silt.data.sampler import read_sources_in_order, sample_mixture
+from silt.data.packing import PackedBatch, SourceGroup, pack_sequences
+from silt.data.sampler import (
+    read_sources_in_order,
+    sample_mixture,
+)
 from silt.data.splits import load_document_splits
 from silt.tokenizers import Tokenizer, load_tokenizer
 
@@ -24,33 +32,35 @@ class TrainingData:
 
     tokenizer: Tokenizer
     training_loader: DataLoader[ModelBatch]
-    validation_loader: DataLoader[list[tuple[str, ModelBatch]]]
+    validation_loader: DataLoader[list[tuple[str, PackedBatch]]]
     document_counts: dict[str, int]
     version: int
 
-    def validation_batches(self) -> Iterator[tuple[str, ModelBatch]]:
+    def validation_batches(self) -> Iterator[tuple[str, PackedBatch]]:
         """Expose one source per batch, including partial source tails."""
         return chain.from_iterable(self.validation_loader)
 
 
 def create_dataloader[T](
-    stream: GroupStream[T],
+    stream: GroupStream,
     *,
+    collate_fn: Callable[[list[SourceGroup]], T],
+    worker_seed: int,
     groups_per_batch: int,
     prefetch_depth: int,
     persistent: bool,
 ) -> DataLoader[T]:
-    """Give one worker ownership of the ordered stream and its collation RNG."""
+    """Give one worker ownership of the ordered stream without advancing the model RNG."""
     prefetch = prefetch_depth > 0
     return DataLoader(
         stream,
         batch_size=groups_per_batch,
-        collate_fn=stream.collate,
+        collate_fn=collate_fn,
         num_workers=int(prefetch),
         prefetch_factor=prefetch_depth or None,
         multiprocessing_context="spawn" if prefetch else None,
         persistent_workers=persistent and prefetch,
-        generator=torch.Generator().manual_seed(stream.seed),
+        generator=torch.Generator().manual_seed(worker_seed),
     )
 
 
@@ -78,52 +88,58 @@ def load_training_data(
 
     model = config.model
     groups_per_batch = config.tokens_per_batch // model.context_length
-    pack = partial(
-        pack_sequences,
-        context_length=model.context_length,
-        max_targets_per_sample=model.max_targets_per_sample,
-    )
     make_loader = partial(
         create_dataloader,
         groups_per_batch=groups_per_batch,
         prefetch_depth=config.prefetch_depth,
+        worker_seed=config.seeds.data_loader,
     )
-    if isinstance(model, MixedBlockDiffusionConfig):
-        training_widths = model.training_block_sizes
-        validation_width = model.tokens_per_block
-    else:
-        training_widths = validation_width = None
-
     training = GroupStream(
-        iter_groups=partial(
+        partial(
             sample_mixture,
             documents_by_source(splits.training),
-            pack=partial(pack, split_to_fit=True),
+            pack=partial(
+                pack_sequences,
+                context_length=model.context_length,
+                max_targets_per_sample=model.max_targets_per_sample,
+                split_to_fit=True,
+            ),
             weights=config.token_mixture,
             frequency_exponent=config.frequency_exponent,
-            seed=config.seed,
+            source_selection_seed=config.seeds.source_selection,
+            document_order_seed=config.seeds.document_order,
             num_groups=config.training_steps * groups_per_batch,
-        ),
-        collator=BatchCollator(
-            mask_id=tokenizer.vocab_size, block_sizes=training_widths
-        ),
-        seed=config.seed + 3,
+        )
     )
+    training_collator: Callable[[list[SourceGroup]], ModelBatch] = collate_groups
+    if isinstance(model, MixedBlockDiffusionConfig):
+        training_collator = DenoisingCollator(
+            mask_id=tokenizer.vocab_size,
+            block_sizes=model.training_block_sizes,
+            seed=config.seeds.diffusion_noise,
+        )
+
+    # Both objectives predict the next token at every position during validation.
     validation = GroupStream(
-        iter_groups=partial(
+        partial(
             read_sources_in_order,
             documents_by_source(splits.validation),
-            pack=partial(pack, split_to_fit=False),
-        ),
-        collator=BatchCollator(
-            mask_id=tokenizer.vocab_size, block_sizes=validation_width
-        ).by_source,
-        seed=0,
+            pack=partial(
+                pack_sequences,
+                context_length=model.context_length,
+                max_targets_per_sample=model.context_length,
+                split_to_fit=False,
+            ),
+        )
     )
     return TrainingData(
         tokenizer=tokenizer,
-        training_loader=make_loader(training, persistent=False),
-        validation_loader=make_loader(validation, persistent=True),
+        training_loader=make_loader(
+            training, collate_fn=training_collator, persistent=False
+        ),
+        validation_loader=make_loader(
+            validation, collate_fn=collate_by_source, persistent=True
+        ),
         document_counts={
             "train": sum(map(len, splits.training.values())),
             "val": sum(map(len, splits.validation.values())),

@@ -24,8 +24,8 @@ to a fresh output directory.
 - `config.json` holds the validated training preset, including the tokenizer path.
 - `metadata.json` records the runtime arguments, Lance version, document counts and parameter count.
 - `tokenizer.json` stores the fitted vocabulary and the ordered merges. Both checkpoints share this file.
-- `metrics.jsonl` records token counts, training throughput, loss, per-source validation loss and peak CUDA memory. Only AR runs report perplexity.
-- `checkpoints/best.safetensors` stores the weights with the lowest validation loss.
+- `metrics.jsonl` records token counts, training throughput, loss, per-source validation loss and peak CUDA memory. Both objectives report AR validation perplexity.
+- `checkpoints/best.safetensors` stores the weights with the lowest token-weighted AR validation NLL.
 - `checkpoints/last.safetensors` stores the weights after the final optimizer step.
 
 Generation reads the config, tokenizer and selected weights. Keep the CLI in
@@ -48,8 +48,11 @@ uses shifted next-token cross-entropy with weight one on every target.
 For larger widths, draw a fresh t uniformly in (0, 1] per block. Mask
 each real target independently with probability t and weight selected
 losses by 1/t. Keep blocks with no masks. The denominator counts all
-original targets once, including EOS. Validation fixes the width and
-replays the same noise seed. Report the weighted loss without exponentiating it.
+original targets once, including EOS. Keep this weighted loss for training.
+For both models, `val_loss` and `val_loss_by_source` measure next-token NLL
+on clean causal prefixes. Report `val_perplexity` as the exponential of
+`val_loss`. Older mixed checkpoints were scored with a denoising loss.
+Re-evaluate their weights before comparing validation scores.
 
 Keep [packing and masking](data/AGENTS.md#mixed-block-batches) separate
 from the forward pass in `diffusion.py`. During generation, BOS occupies the first slot of the first block. At

@@ -3,6 +3,7 @@
 import argparse
 import io
 import json
+import math
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -22,7 +23,7 @@ from silt.generate import sample
 from silt.inference.diffusion import denoise
 from silt.models import DiffusionModel
 from silt.tokenizers import UnicodeBPE
-from silt.train import train
+from silt.train import summed_next_token_nll, train
 from tests import TINY_CONFIG_PATH, requires_cuda, train_test_tokenizer
 
 
@@ -44,6 +45,29 @@ class DiffusionTest(unittest.TestCase):
     """Check block-causal generation, training and checkpoint round trips."""
 
     @requires_cuda
+    def test_causal_validation_nll(self) -> None:
+        """Match per-sample AR scores and reject leakage from later tokens within a block."""
+        model = make_model().cuda()
+        samples = [torch.tensor([1, 260, 261, 262, 263, 2]), torch.tensor([1, 261, 2])]
+        batch = collate_packed_batch(samples).to("cuda")
+        with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
+            actual = summed_next_token_nll(model, batch)
+            logits = model(batch.input_ids, packing=batch.packing)
+            changed = batch.input_ids.clone()
+            changed[2] = 263
+            new_logits = model(changed, packing=batch.packing)
+            torch.testing.assert_close(logits[:2], new_logits[:2])
+            with patch.object(model.transformer, "tokens_per_block", 1):
+                reference = torch.cat(
+                    [model(sample[None, :-1].cuda())[0] for sample in samples]
+                )
+                expected = torch.nn.functional.cross_entropy(
+                    reference, batch.target_ids, reduction="sum"
+                )
+        torch.testing.assert_close(logits, reference, atol=0.02, rtol=0.05)
+        torch.testing.assert_close(actual, expected, atol=0.02, rtol=0.005)
+
+    @requires_cuda
     def test_no_masks(self) -> None:
         """An entirely clean minibatch has a differentiable zero loss."""
         model = make_model().cuda()
@@ -59,7 +83,7 @@ class DiffusionTest(unittest.TestCase):
                 batch,
                 model.mask_id,
                 torch.Generator().manual_seed(0),
-                block_sizes=model.config.tokens_per_block,
+                block_sizes=(model.config.tokens_per_block,),
             )
             loss = denoising_loss(model, prepared.to("cuda", non_blocking=True))
         self.assertEqual(loss.item(), 0)
@@ -143,7 +167,7 @@ class DiffusionTest(unittest.TestCase):
 
     @requires_cuda
     def test_training_and_reload(self) -> None:
-        """Fit and generate from both snapshots without reporting AR perplexity."""
+        """Select a mixed checkpoint by AR NLL and report its perplexity."""
         preset = json.loads(TINY_CONFIG_PATH.read_text())
         preset["model"].update(
             type="mixed_block_diffusion",
@@ -180,6 +204,6 @@ class DiffusionTest(unittest.TestCase):
                 )
             last = json.loads((run / "metrics.jsonl").read_text().splitlines()[-1])
             self.assertEqual(last["objective"], "mixed_block_diffusion")
-            self.assertNotIn("val_perplexity", last)
+            self.assertAlmostEqual(last["val_perplexity"], math.exp(last["val_loss"]))
             for name in ("best", "last"):
                 self.assertEqual(len(sample(run, 8, checkpoint=name)), 8)

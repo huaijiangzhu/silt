@@ -12,6 +12,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from silt.config import PredefinedSplitConfig, TrainingConfig
+from silt.data import PackedBatch
 from silt.data.diffusion import DenoisingBatch
 from silt.data.pipeline import load_training_data
 from silt.tokenizers import UnicodeBPE, save_tokenizer
@@ -201,7 +202,31 @@ class TrainingDataTest(unittest.TestCase):
             tokenizer = UnicodeBPE(list("xabcd"), [])
             save_tokenizer(tokenizer, Path(tmp) / "tokenizer.json")
             data = load_training_data(path, source="all", version=1, config=config)
+            settings = config.model_dump()
+            settings["model"].update(
+                type="mixed_block_diffusion",
+                tokens_per_block=4,
+                training_block_sizes=[1, 4, 8],
+            )
+            mixed = load_training_data(
+                path,
+                source="all",
+                version=1,
+                config=TrainingConfig.model_validate(settings),
+            )
         batches = list(data.validation_batches())
+        with patch(
+            "silt.data.collator.prepare_denoising_batch",
+            side_effect=AssertionError("validation must not draw masks"),
+        ):
+            for (source, expected), (other, actual) in zip(
+                batches, mixed.validation_batches(), strict=True
+            ):
+                self.assertEqual(source, other)
+                self.assertIsInstance(actual, PackedBatch)
+                torch.testing.assert_close(
+                    asdict(actual), asdict(expected), rtol=0, atol=0
+                )
         self.assertEqual(
             [(s, b.num_targets) for s, b in batches],
             [("a", 80), ("a", 40), ("b", 64), ("b", 17)],
@@ -216,7 +241,7 @@ class TrainingDataTest(unittest.TestCase):
         )
 
     def test_prefetched_denoising_batches(self) -> None:
-        """The producer draws training noise in order and replays validation noise."""
+        """Prefetch preserves noisy training inputs and clean next-token validation."""
         settings = TrainingConfig.model_validate_json(
             TINY_CONFIG_PATH.read_bytes()
         ).model_dump()
@@ -246,6 +271,15 @@ class TrainingDataTest(unittest.TestCase):
             config.prefetch_depth = 0
             reference = load_training_data(path, source="all", version=1, config=config)
 
+            settings["seeds"]["diffusion_noise"] = 123
+            settings["prefetch_depth"] = 0
+            changed = load_training_data(
+                path,
+                source="all",
+                version=1,
+                config=TrainingConfig.model_validate(settings),
+            )
+
         self.assertIsInstance(data.training_loader, DataLoader)
         self.assertEqual(data.training_loader.batch_size, 2)
         self.assertEqual(data.training_loader.num_workers, 1)
@@ -265,12 +299,20 @@ class TrainingDataTest(unittest.TestCase):
             self.assertEqual(sum(batch.tokens_by_source.values()), batch.num_targets)
             torch.testing.assert_close(asdict(batch), asdict(expected), rtol=0, atol=0)
 
+        other_noise = list(changed.training_loader)
+        self.assertEqual(
+            [b.tokens_by_source for b in actual],
+            [b.tokens_by_source for b in other_noise],
+        )
+        self.assertFalse(torch.equal(actual[0].input_ids, other_noise[0].input_ids))
+
         expected_pass = list(reference.validation_batches())
         for _ in range(2):
             sources = []
             for (source, batch), (other, expected) in zip(
                 data.validation_batches(), expected_pass, strict=True
             ):
+                self.assertIsInstance(batch, PackedBatch)
                 self.assertEqual(batch.tokens_by_source, {source: 25})
                 sources.append(source)
                 self.assertEqual(source, other)

@@ -7,6 +7,7 @@ import torch
 from torch import nn
 
 from silt.config import MixedBlockDiffusionConfig
+from silt.data import SequencePacking
 from silt.data.diffusion import BlockPacking
 from silt.models.initialization import build_lm_head, initialize_weights
 from silt.models.transformer import Transformer
@@ -42,11 +43,12 @@ class DiffusionModel(nn.Module):
         self,
         input_ids: torch.Tensor,
         *,
-        packing: BlockPacking | None = None,
+        packing: SequencePacking | BlockPacking | None = None,
     ) -> torch.Tensor:
-        """Substitute the input-only mask embedding before running the Transformer."""
-        if packing is not None and not isinstance(packing, BlockPacking):
-            raise ValueError("Block diffusion requires block packing for flat inputs")
+        """Use causal packing for clean next-token inputs and mask embeddings for denoising."""
+        if isinstance(packing, SequencePacking):
+            return self.transformer(self.token_embedding(input_ids), packing=packing)
+
         masked = input_ids == self.mask_id
         # Use a valid lookup index until we substitute the shared mask vector.
         input_embeddings = self.token_embedding(input_ids.masked_fill(masked, 0))
@@ -59,7 +61,7 @@ class DiffusionModel(nn.Module):
         self,
         input_ids: torch.Tensor,
         *,
-        packing: BlockPacking | None = None,
+        packing: SequencePacking | BlockPacking | None = None,
     ) -> torch.Tensor:
         """Return clean-token logits at all positions."""
         hidden_states = self.compute_hidden_states(input_ids, packing=packing)

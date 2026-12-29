@@ -273,16 +273,6 @@ class MixedBlocksTest(unittest.TestCase):
     def test_generation_width(self) -> None:
         """Only training samples widths. Generation keeps BOS outside its output."""
         model = DiffusionModel(config(), vocab_size=264).eval()
-        batch = collate_packed_batch([torch.tensor([1, 260, 261, 2])])
-        with patch("silt.data.diffusion.masking.sample_block_sizes") as draw:
-            prepared = prepare_denoising_batch(
-                batch,
-                model.mask_id,
-                torch.Generator(),
-                block_sizes=model.config.tokens_per_block,
-            )
-            draw.assert_not_called()
-        self.assertEqual(len(prepared.input_ids), model.config.tokens_per_block)
         sizes = []
         model.transformer.register_forward_pre_hook(
             lambda module, args: sizes.append(args[0].shape[1])

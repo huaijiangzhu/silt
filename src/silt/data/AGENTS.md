@@ -40,7 +40,7 @@ Choose the split-specific policies in `pipeline.py`. Keep sampling, packing,
 collation and masking independent of the split. Both loaders use one
 `DocumentDataset` per source, the same `pack_sequences` function and the
 same PyTorch automatic batching path. `GroupStream` adapts an iterator
-factory for PyTorch and starts a new collation RNG on each pass.
+factory for PyTorch. Only the mixed training collator draws noise.
 
 A group contains samples from one source with at most `model.context_length`
 targets in total. Each sample is a view containing its conditioning token
@@ -49,9 +49,9 @@ the next sample as input. Never insert BOS or EOS at a cut. Each sample
 restarts positions and has its own attention segment.
 
 `DataLoader` takes `tokens_per_batch // model.context_length` groups at a
-time. `BatchCollator` counts actual targets before masking and shifts each
-sample independently. For mixed diffusion, pass a tuple to sample widths
-or an integer to use a fixed width. See [mixed block batches](#mixed-block-batches).
+time. `collate_groups` counts actual targets and shifts each sample
+independently. `DenoisingCollator` applies the sampled widths and noise
+after this step during mixed training. See [mixed block batches](#mixed-block-batches).
 
 ## Training mixture
 
@@ -94,10 +94,11 @@ With `split_to_fit=False`, cut documents only at the sample limit.
 If the next sample does not fit, end the group early without padding.
 Keep the final partial group and the final partial batch.
 
-When one DataLoader batch spans multiple sources, `BatchCollator.by_source`
-collates each run separately for source-level metrics. Weight losses by
-actual target counts. Replay the same noise stream across sources on every
-pass. Changing the grouping can change which masks a given seed generates.
+When one DataLoader batch spans multiple sources, `collate_by_source`
+collates each run separately for source-level metrics. Both models use
+clean shifted inputs and causal `SequencePacking` with up to `context_length`
+targets per sample. Include every target, including EOS, in the NLL.
+The extra position reserved for mixed denoising applies only during training.
 
 ## Mixed block batches
 

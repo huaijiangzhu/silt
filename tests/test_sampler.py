@@ -9,9 +9,9 @@ import torch
 from torch.utils.data import DataLoader
 
 from silt.data import (
-    BatchCollator,
     DocumentDataset,
     GroupStream,
+    collate_groups,
     mix_datasets,
     pack_sequences,
     sample_documents,
@@ -92,13 +92,12 @@ class SamplingTest(unittest.TestCase):
                 ),
                 weights={"short": 0.3, "long": 0.7},
                 frequency_exponent=0,
-                seed=42,
+                source_selection_seed=43,
+                document_order_seed=46,
                 num_groups=512 * 8,
             ),
-            collator=BatchCollator(tokenizer.vocab_size, None),
-            seed=0,
         )
-        loader = DataLoader(dataset, batch_size=8, collate_fn=dataset.collate)
+        loader = DataLoader(dataset, batch_size=8, collate_fn=collate_groups)
         counts = Counter()
         mixed = False
         for batch in loader:

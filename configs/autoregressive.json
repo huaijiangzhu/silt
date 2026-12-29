@@ -24,7 +24,13 @@
     "wechat": 0.3,
     "weibo": 0.7
   },
-  "seed": 42,
+  "seeds": {
+    "model": 42,
+    "data_loader": 42,
+    "source_selection": 43,
+    "document_order": 46,
+    "diffusion_noise": 45
+  },
   "learning_rate": 0.001,
   "min_learning_rate": 0.0001,
   "weight_decay": 0.1,
