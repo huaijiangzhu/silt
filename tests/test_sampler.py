@@ -2,7 +2,6 @@
 
 import unittest
 from collections import Counter
-from functools import partial
 from itertools import islice
 
 import numpy as np
@@ -15,7 +14,6 @@ from silt.data import (
     WeightedSampler,
     build_next_token_batch,
 )
-from silt.data.dataset import mix_sources
 from silt.data.sampler import derive_source_seed, downsample_duplicates
 from silt.tokenizers import UnicodeBPE
 
@@ -115,28 +113,17 @@ class SamplingTest(unittest.TestCase):
             with self.subTest(weights=weights), self.assertRaises(ValueError):
                 WeightedSampler(weights, seed=12)
 
-    def test_only_advance_selected_source(self) -> None:
-        """Unselected sources retain their unread samples across draws."""
-        streams = {
-            name: iter([[torch.tensor([1, i])] for i in range(100)])
-            for name in ("b", "a")
-        }
-        counts = Counter()
-        order = mix_sources(
-            streams, token_mixture={"a": 3, "b": 7}, seed=12, num_groups=100
-        )
-        for position, group in enumerate(order):
-            self.assertEqual(group.index, position)
-            self.assertEqual(group.samples[0][-1].item(), counts[group.source])
-            counts[group.source] += 1
-        self.assertEqual(set(counts), {"a", "b"})
-        self.assertEqual(counts.total(), 100)
-
-    def test_exhausted_source(self) -> None:
-        """Report the exhausted source if it cannot supply the requested groups."""
-        streams = {"a": iter([[torch.tensor([1, 2])]])}
-        with self.assertRaisesRegex(ValueError, "Source 'a' was exhausted"):
-            list(mix_sources(streams, token_mixture={}, seed=12, num_groups=2))
+    def test_weighted_sample_limit(self) -> None:
+        """Each finite pass replays exactly the requested prefix, including its tail."""
+        order = WeightedSampler([3, 7], seed=12)
+        for size in (0, 1, 1024, 1027):
+            with self.subTest(size=size):
+                limited = WeightedSampler([3, 7], seed=12, num_samples=size)
+                expected = order.sample(start=0, count=size).tolist()
+                self.assertEqual(list(limited), expected)
+                self.assertEqual(list(limited), expected)
+        with self.assertRaises(ValueError):
+            WeightedSampler([1], seed=12, num_samples=-1)
 
     def test_target_ratios(self) -> None:
         """Mix short and long sources by target count even across document cuts."""
@@ -154,12 +141,7 @@ class SamplingTest(unittest.TestCase):
             context_length=16,
             max_targets_per_sample=15,
             split_to_fit=True,
-            combine_sources=partial(
-                mix_sources,
-                token_mixture={"short": 0.3, "long": 0.7},
-                seed=43,
-                num_groups=512 * 8,
-            ),
+            source_sampler=WeightedSampler([0.3, 0.7], seed=43, num_samples=512 * 8),
         )
         loader = DataLoader(dataset, batch_size=8, collate_fn=build_next_token_batch)
         counts = Counter()

@@ -40,8 +40,10 @@ collation and masking independent of the split. `PackedDataset` is the only
 PyTorch dataset. Pair each source's rows with a restartable index sampler.
 Create one-shot iterators inside `__iter__` so independent readers never
 share a document cursor or a partial group. Map selected indices to text
-before `tokenize_documents` and `pack_documents`. The source combiner adds
-the source name and absolute group index. DataLoader batches the groups.
+before `tokenize_documents` and `pack_documents`. The source sampler supplies
+only indices into the ordered sources. `PackedDataset` advances the selected
+source and attaches its name and the absolute group index before DataLoader
+batches the groups.
 
 A group contains samples from one source with at most `model.context_length`
 targets in total. Each sample is a view containing its conditioning token
@@ -74,10 +76,12 @@ Pin source names, snapshot, split, settings and library versions to replay a run
    Training keeps a live iterator and never replays earlier draws.
 2. With `split_to_fit=True`, fill every group exactly. Carry unfinished
    documents forward and continue sampling until the group is full.
-3. `mix_sources` uses `WeightedSampler` to choose among sorted source names
-   with replacement according to `token_mixture`. One draw advances one
-   source by one full group. Map each float64 uniform to a source by its
-   cumulative weight so every draw consumes exactly one PCG64 step.
+3. In `pipeline.py`, sort the training sources by name and build the weights
+   in the same order. `WeightedSampler` draws indices with replacement
+   according to `token_mixture`. Each iteration stops after `num_samples`
+   draws. One draw advances one source by one full group. Map each float64
+   uniform to a source by its cumulative weight so every draw consumes
+   exactly one PCG64 step.
 
 A document draw index does not locate a token inside a partially consumed
 document. A future data checkpoint would also need that token offset per
@@ -105,9 +109,10 @@ only consumed targets toward the budget, including those left unmasked.
 
 ## Validation
 
-Use `range(len(texts))` per source and `concatenate_sources`. Each call
-to `validation_batches()` starts a sequential pass. Reuse the validation worker
-between evaluations and finish one pass before starting the next.
+Use `range(len(texts))` per source and omit `source_sampler`. Each call to
+`validation_batches()` reads every source to completion in the supplied
+order. Reuse the validation worker between evaluations and finish one pass
+before starting the next.
 With `split_to_fit=False`, cut documents only at the sample limit.
 If the next sample does not fit, end the group early without padding.
 Keep the final partial group and the final partial batch.

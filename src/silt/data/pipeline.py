@@ -19,10 +19,15 @@ from silt.data.collator import (
     build_next_token_batch,
     build_next_token_batches_by_source,
 )
-from silt.data.dataset import PackedDataset, concatenate_sources, mix_sources
+from silt.data.dataset import PackedDataset
 from silt.data.diffusion import build_denoising_batch
 from silt.data.packing import PackedBatch, SourceGroup
-from silt.data.sampler import ShuffledSampler, derive_source_seed, downsample_duplicates
+from silt.data.sampler import (
+    ShuffledSampler,
+    WeightedSampler,
+    derive_source_seed,
+    downsample_duplicates,
+)
 from silt.data.splits import DocumentSplits, load_document_splits
 from silt.tokenizers import Tokenizer, load_tokenizer
 
@@ -51,7 +56,7 @@ class TrainingData:
         model = config.model
         sources = {}
         selection = config.document_selection
-        for name, texts in self.splits.training.items():
+        for name, texts in sorted(self.splits.training.items()):
             policy = selection.by_source.get(name, selection.default)
             seed = derive_source_seed(config.seeds.document_order, name)
             select_indices = None
@@ -61,11 +66,10 @@ class TrainingData:
 
         return PackedDataset(
             sources=sources,
-            combine_sources=partial(
-                mix_sources,
-                token_mixture=config.token_mixture,
+            source_sampler=WeightedSampler(
+                [config.token_mixture.get(name, 1.0) for name in sources],
                 seed=config.seeds.source_selection,
-                num_groups=config.training_steps * self.groups_per_batch,
+                num_samples=config.training_steps * self.groups_per_batch,
             ),
             tokenizer=self.tokenizer,
             context_length=model.context_length,
@@ -99,7 +103,6 @@ class TrainingData:
                 name: (texts, range(len(texts)))
                 for name, texts in self.splits.validation.items()
             },
-            combine_sources=concatenate_sources,
             tokenizer=self.tokenizer,
             context_length=context_length,
             max_targets_per_sample=context_length,

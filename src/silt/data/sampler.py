@@ -100,13 +100,18 @@ class ShuffledSampler(Sampler[int]):
 
 
 class WeightedSampler(Sampler[int]):
-    """Independent draws with replacement, indexed by absolute draw position."""
+    """Draw with replacement. An optional limit bounds each pass over the sampler."""
 
-    def __init__(self, weights: Sequence[float], *, seed: int) -> None:
+    def __init__(
+        self, weights: Sequence[float], *, seed: int, num_samples: int | None = None
+    ) -> None:
         """Prepare the cumulative distribution once for this stream."""
         values = np.asarray(weights, dtype=np.float64)
         if not len(values) or not np.isfinite(values).all() or (values <= 0).any():
             raise ValueError("Weights must be positive and finite")
+        if num_samples is not None and num_samples < 0:
+            raise ValueError("num_samples must be nonnegative")
+        self.num_samples = num_samples
         self.seed = seed
         cumulative = (values / values.max()).cumsum()
         self.cdf = cumulative / cumulative[-1]
@@ -123,4 +128,9 @@ class WeightedSampler(Sampler[int]):
         """Amortize lookups without materializing the full run's source order."""
         buffer_size = 1024
         for start in count(step=buffer_size):
-            yield from self.sample(start, buffer_size).tolist()
+            size = buffer_size
+            if self.num_samples is not None:
+                if start >= self.num_samples:
+                    return
+                size = min(size, self.num_samples - start)
+            yield from self.sample(start, size).tolist()

@@ -6,10 +6,10 @@ import torch
 from silt.data import (
     PackedDataset,
     SourceGroup,
+    WeightedSampler,
     build_next_token_batch,
     pack_documents,
 )
-from silt.data.dataset import concatenate_sources
 from silt.tokenizers import SpecialToken, UnicodeBPE
 from tests import make_test_batch
 
@@ -44,11 +44,48 @@ class DataLoaderTest(unittest.TestCase):
         )
         torch.testing.assert_close(allowed, expected)
 
+    def test_only_advance_selected_source(self) -> None:
+        """Sampler indices select sources in insertion order. Each keeps its cursor."""
+        texts = {"b": list("abcd"), "a": list("efgh")}
+        tokenizer = UnicodeBPE(list("abcdefgh"), [])
+        sampler = WeightedSampler([1, 1], seed=12, num_samples=4)
+        dataset = PackedDataset(
+            sources={name: (rows, range(len(rows))) for name, rows in texts.items()},
+            source_sampler=sampler,
+            tokenizer=tokenizer,
+            context_length=2,
+            max_targets_per_sample=2,
+            split_to_fit=True,
+        )
+        remaining = {name: iter(rows) for name, rows in texts.items()}
+        groups = list(dataset)
+        self.assertEqual({group.source for group in groups}, set(texts))
+        for index, (source_index, group) in enumerate(
+            zip(sampler, groups, strict=True)
+        ):
+            name = tuple(texts)[source_index]
+            self.assertEqual((group.index, group.source), (index, name))
+            self.assertEqual(
+                group.samples[0].tolist(), tokenizer.encode(next(remaining[name]))
+            )
+
+    def test_exhausted_source(self) -> None:
+        """A requested draw from an exhausted source must fail with its name."""
+        dataset = PackedDataset(
+            sources={"a": (["x"], range(1))},
+            source_sampler=WeightedSampler([1], seed=12, num_samples=2),
+            tokenizer=UnicodeBPE(["x"], []),
+            context_length=2,
+            max_targets_per_sample=2,
+            split_to_fit=True,
+        )
+        with self.assertRaisesRegex(ValueError, "Source 'a' was exhausted"):
+            list(dataset)
+
     def test_validation_batches(self) -> None:
         """Keep the partial tail and reproduce the same groups on every pass."""
         packed = PackedDataset(
             sources={"test": (["ab", "c", "de", "fgh"], range(4))},
-            combine_sources=concatenate_sources,
             tokenizer=UnicodeBPE(list("abcdefgh"), []),
             max_targets_per_sample=4,
             split_to_fit=False,
@@ -74,7 +111,6 @@ class DataLoaderTest(unittest.TestCase):
         tokenizer = UnicodeBPE(list("abcdef"), [])
         packed = PackedDataset(
             sources={"test": (["abc", "def"], range(2))},
-            combine_sources=concatenate_sources,
             tokenizer=tokenizer,
             max_targets_per_sample=2,
             split_to_fit=False,
@@ -99,7 +135,6 @@ class DataLoaderTest(unittest.TestCase):
         with patch.object(tokenizer, "encode", wraps=tokenizer.encode) as encode:
             packed = PackedDataset(
                 sources={"test": (["abc", "d", "ef"], range(3))},
-                combine_sources=concatenate_sources,
                 tokenizer=tokenizer,
                 max_targets_per_sample=2,
                 split_to_fit=False,
