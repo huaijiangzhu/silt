@@ -4,7 +4,38 @@ Fit BPE on training documents only. Preserve the original text through
 encode, decode and a save/load round trip. Test unseen graphemes, combining
 marks and multi-code-point emoji as well as ordinary text.
 
-The supplied JSON presets use this tokenizer setting.
+Run `silt-train-tokenizer --out tokenizers/silt-v1` to fit
+the [tokenizer preset](../../../configs/tokenizer.json). Select another preset
+with `--config`. Set `--data` and `--version` as for model training.
+The tokenizer defaults to all sources. Pass `--source` to select a subset.
+The output directory must be new. Keep it private. It contains the following files.
+
+- `tokenizer.json` contains the standalone vocabulary and ranked merges.
+- `config.json` stores the tokenizer settings and split policy.
+- `metadata.json` records the dataset path, snapshot, selected sources, per-source
+  training counts, normalized source weights and actual vocabulary size.
+
+## Equal source weighting
+
+Give each source with training data the same total weight. Count graphemes after
+the split, including duplicates. For each source, divide a grapheme or pair's
+occurrence count by that source's original training grapheme count. Sum across
+sources to rank the alphabet and each merge. Keep the denominator fixed as
+merges shorten runs. Require at least two actual occurrences for a merge.
+
+For example, a pair occurring 10 times in 100 graphemes contributes the same
+score as one occurring 100 times in 1,000 graphemes. The vocabulary is shared
+across sources. The model mixture and frequency downsampling apply only to
+model training.
+
+To reproduce the same holdout, pin the same snapshot, source selection and
+split policy in both commands. When reusing a tokenizer across datasets or splits, check for
+overlap with the new evaluation texts. The model loader only reads `tokenizer.json`.
+Each model run saves its own copy for generation.
+
+## Vocabulary
+
+The tokenizer section of the fitting preset sets the vocabulary budget.
 
 ```json
 {
@@ -18,7 +49,7 @@ The supplied JSON presets use this tokenizer setting.
 ```
 
 Silt counts Unicode grapheme clusters in training documents and keeps the most
-frequent ones until they cover 99% of occurrences. With `preserve_emoji` enabled,
+frequent ones until they cover 99% of weighted occurrences. With `preserve_emoji` enabled,
 append every remaining training emoji grapheme to the alphabet before learning
 merges. This keeps the original alphabet IDs and spends merge slots on emoji.
 Omitting the flag or setting it to `false` restores frequency-only selection.

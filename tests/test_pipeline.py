@@ -11,7 +11,7 @@ import torch
 from silt.config import TrainingConfig
 from silt.data.diffusion import prepare_denoising_batch
 from silt.data.pipeline import load_training_data
-from silt.tokenizers import fit_tokenizer
+from silt.tokenizers import UnicodeBPE, save_tokenizer
 from tests import TINY_CONFIG_PATH
 
 
@@ -19,7 +19,7 @@ class TrainingDataTest(unittest.TestCase):
     """Exercise the split, vocabulary, training epochs and validation together."""
 
     def test_sampling_only_changes_training_batches(self) -> None:
-        """Fit BPE before sampling and keep duplicates together across sources."""
+        """Use a fixed external vocabulary even when its alphabet differs from training."""
         config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
         config.token_mixture = {"second": 1e-30}
         # Seed 42 holds out "a" from the three distinct texts.
@@ -35,11 +35,13 @@ class TrainingDataTest(unittest.TestCase):
                 ),
                 str(path),
             )
+            config.tokenizer = Path(tmp)
+            tokenizer = UnicodeBPE(list("xcba"), [])
+            save_tokenizer(tokenizer, config.tokenizer / "tokenizer.json")
             data = load_training_data(path, source="all", version=1, config=config)
 
         self.assertEqual(data.document_counts, {"train": 2, "val": 2})
         self.assertEqual(data.version, 1)
-        tokenizer = fit_tokenizer(config.tokenizer, ["b", "c"])
         self.assertEqual(data.tokenizer.state_dict(), tokenizer.state_dict())
         self.assertEqual(list(data.validation_loaders), ["second", "first"])
         for _ in range(2):
@@ -54,6 +56,19 @@ class TrainingDataTest(unittest.TestCase):
             for loader in data.validation_loaders.values():
                 targets = torch.cat([batch.target_ids for batch in loader])
                 self.assertEqual(targets.tolist(), tokenizer.encode("a")[1:])
+
+    def test_missing_tokenizer(self) -> None:
+        """Fail before reading the corpus when the requested artifact is absent."""
+        config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
+        with TemporaryDirectory() as tmp:
+            config.tokenizer = Path(tmp)
+            with self.assertRaisesRegex(FileNotFoundError, "tokenizer.json"):
+                load_training_data(
+                    Path(tmp) / "missing.lance",
+                    source="all",
+                    version=None,
+                    config=config,
+                )
 
     def test_independent_streams_for_both_objectives(self) -> None:
         """Mixture draws stay stable across source epochs, reweighting duplicates and masking."""
@@ -79,7 +94,8 @@ class TrainingDataTest(unittest.TestCase):
                 tokens_per_batch=64,
             )
             base["model"]["context_length"] = 16
-            base["tokenizer"]["vocab_size"] = 265
+            base["tokenizer"] = Path(tmp)
+            save_tokenizer(UnicodeBPE(list("abcde"), []), Path(tmp) / "tokenizer.json")
             draws = []
             for mixed in (False, True):
                 if mixed:

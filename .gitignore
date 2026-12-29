@@ -20,6 +20,7 @@
 !/src/silt/tokenizers/*.py
 !/configs/
 /configs/*
+!/configs/tokenizer.json
 !/configs/autoregressive.json
 !/configs/mixed_block_diffusion.json
 !/benchmarks/

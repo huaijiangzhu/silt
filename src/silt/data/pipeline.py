@@ -1,4 +1,4 @@
-"""Build the tokenizer and data loaders for one training run."""
+"""Load the tokenizer and build data loaders for one training run."""
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
@@ -11,16 +11,15 @@ from silt.config import TrainingConfig
 from silt.data.collator import PackedBatch
 from silt.data.dataloader import create_dataloader, create_validation_dataloader
 from silt.data.dataset import DocumentDataset
-from silt.data.documents import load_documents
 from silt.data.packing import pack_sequences
 from silt.data.sampler import keep_probabilities, mix_datasets, sample_documents
-from silt.data.splits import split_documents
-from silt.tokenizers import Tokenizer, fit_tokenizer
+from silt.data.splits import load_document_splits
+from silt.tokenizers import Tokenizer, load_tokenizer
 
 
 @dataclass(frozen=True)
 class TrainingData:
-    """Keep the fitted vocabulary, batches and split metadata together."""
+    """Keep the fixed vocabulary, batches and split metadata together."""
 
     tokenizer: Tokenizer
     training_batches: Iterator[PackedBatch]
@@ -36,14 +35,13 @@ def load_training_data(
     version: int | None,
     config: TrainingConfig,
 ) -> TrainingData:
-    """Split one snapshot and fit BPE before any training documents are sampled."""
-    rows, version = load_documents(path, source=source, version=version)
-    splits = split_documents(rows, config.split)
-    del rows
+    """Encode the selected snapshot with a previously trained vocabulary."""
+    tokenizer = load_tokenizer(config.tokenizer / "tokenizer.json")
+    splits, version = load_document_splits(
+        path, source=source, version=version, config=config.split
+    )
     training = splits.training
     validation = splits.validation
-    train_texts = [text for texts in training.values() for text in texts]
-    tokenizer = fit_tokenizer(config.tokenizer, train_texts)
     max_targets = config.model.max_targets_per_sample
     # Source draws, per-source document order and diffusion noise use separate RNGs.
     streams = {}
@@ -80,7 +78,7 @@ def load_training_data(
         training_batches=training_batches,
         validation_loaders=validation_loaders,
         document_counts={
-            "train": len(train_texts),
+            "train": sum(map(len, training.values())),
             "val": sum(map(len, validation.values())),
         },
         version=version,

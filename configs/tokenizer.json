@@ -1,0 +1,16 @@
+{
+  "tokenizer": {
+    "type": "unicode_bpe",
+    "vocab_size": 4096,
+    "character_coverage": 0.99,
+    "preserve_emoji": true
+  },
+  "split": {
+    "type": "predefined",
+    "unassigned": {
+      "type": "random",
+      "validation_fraction": 0.05,
+      "seed": 42
+    }
+  }
+}

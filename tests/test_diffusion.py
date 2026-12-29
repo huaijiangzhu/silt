@@ -22,7 +22,7 @@ from silt.inference.diffusion import denoise
 from silt.models import DiffusionModel
 from silt.tokenizers import UnicodeBPE
 from silt.train import train
-from tests import TINY_CONFIG_PATH, requires_cuda
+from tests import TINY_CONFIG_PATH, requires_cuda, train_test_tokenizer
 
 
 def make_model(width: int = 4) -> DiffusionModel:
@@ -158,6 +158,7 @@ class DiffusionTest(unittest.TestCase):
                 ),
                 str(path),
             )
+            preset["tokenizer"] = train_test_tokenizer(path)
             settings = root / "config.json"
             settings.write_text(json.dumps(preset))
             with redirect_stdout(io.StringIO()):

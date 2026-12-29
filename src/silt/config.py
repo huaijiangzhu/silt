@@ -1,5 +1,6 @@
 """Validated JSON presets and checkpoint model settings."""
 
+from pathlib import Path
 from typing import Annotated, Literal, Self
 
 from pydantic import (
@@ -116,11 +117,19 @@ SplitConfig = Annotated[
 ]
 
 
+class TokenizerTrainingConfig(BaseModel):
+    """Fit a vocabulary on the training texts selected by this split policy."""
+
+    model_config = ConfigDict(extra="forbid")
+    tokenizer: UnicodeBPEConfig
+    split: SplitConfig
+
+
 class TrainingConfig(BaseModel):
     """Validate the model, data split, optimizer and schedule together."""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    tokenizer: UnicodeBPEConfig
+    tokenizer: Path
     model: ModelConfig
     split: SplitConfig
     precision: Literal["fp32", "bf16"]

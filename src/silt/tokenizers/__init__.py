@@ -1,7 +1,7 @@
 """Build and restore the tokenizers shared by training and generation."""
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from silt.config import UnicodeBPEConfig
@@ -19,10 +19,12 @@ __all__ = [
 ]
 
 
-def fit_tokenizer(config: UnicodeBPEConfig, train_texts: Sequence[str]) -> UnicodeBPE:
-    """Learn Unicode BPE from the training split alone."""
+def fit_tokenizer(
+    config: UnicodeBPEConfig, texts_by_source: Mapping[str, Sequence[str]]
+) -> UnicodeBPE:
+    """Fit Unicode BPE with equal weight for each training source."""
     return UnicodeBPE.fit(
-        train_texts,
+        texts_by_source,
         vocab_size=config.vocab_size,
         character_coverage=config.character_coverage,
         preserve_emoji=config.preserve_emoji,

@@ -12,7 +12,7 @@ import torch
 from silt.config import PredefinedSplitConfig, RandomSplitConfig, TrainingConfig
 from silt.data.pipeline import load_training_data
 from silt.data.splits import split_documents
-from silt.tokenizers import fit_tokenizer
+from silt.tokenizers import UnicodeBPE, save_tokenizer
 from tests import TINY_CONFIG_PATH
 
 
@@ -40,6 +40,9 @@ class ValidationSplitTest(unittest.TestCase):
             lance.write_dataset(self.rows, str(path))
             lance.write_dataset(self.rows, str(path), mode="append")
             preset = json.loads(TINY_CONFIG_PATH.read_bytes())
+            expected = UnicodeBPE(["a"], [])
+            save_tokenizer(expected, Path(tmp) / "tokenizer.json")
+            preset["tokenizer"] = tmp
             for selection in ("chat", ["all"]):
                 config = TrainingConfig.model_validate(
                     {**preset, "split": self.predefined}
@@ -49,7 +52,6 @@ class ValidationSplitTest(unittest.TestCase):
                 )
                 self.assertEqual(data.version, 1)
                 self.assertEqual(data.document_counts, {"train": 2, "val": 2})
-                expected = fit_tokenizer(config.tokenizer, ["a", "a"])
                 self.assertEqual(data.tokenizer.state_dict(), expected.state_dict())
                 batch = next(data.training_batches)
                 self.assertEqual(batch.tokens_by_source, {"chat": 128})

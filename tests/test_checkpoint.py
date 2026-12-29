@@ -24,7 +24,7 @@ class CheckpointTest(unittest.TestCase):
         docs = ["学习Bücher🙂"] * 3
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "tokenizer.json"
-            tok = UnicodeBPE.fit(docs, vocab_size=320, character_coverage=1)
+            tok = UnicodeBPE.fit({"chat": docs}, vocab_size=320, character_coverage=1)
             save_tokenizer(tok, path)
             restored = load_tokenizer(path)
             self.assertIsInstance(restored, UnicodeBPE)
@@ -34,7 +34,9 @@ class CheckpointTest(unittest.TestCase):
     def test_generation_needs_only_model_settings(self) -> None:
         """Training data settings can change without invalidating saved weights."""
         config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
-        tokenizer = UnicodeBPE.fit(["甲乙"], vocab_size=320, character_coverage=1)
+        tokenizer = UnicodeBPE.fit(
+            {"chat": ["甲乙"]}, vocab_size=320, character_coverage=1
+        )
         with TemporaryDirectory() as tmp:
             run = Path(tmp) / "run"
             store = CheckpointManager.create(run, config, tokenizer, {})
@@ -50,7 +52,9 @@ class CheckpointTest(unittest.TestCase):
     def test_shared_state(self) -> None:
         """Keep best and last independent while sharing the fitted tokenizer."""
         config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_text())
-        tokenizer = UnicodeBPE.fit(["甲乙"], vocab_size=320, character_coverage=1)
+        tokenizer = UnicodeBPE.fit(
+            {"chat": ["甲乙"]}, vocab_size=320, character_coverage=1
+        )
         with TemporaryDirectory() as tmp:
             run = Path(tmp) / "run"
             store = CheckpointManager.create(run, config, tokenizer, {})

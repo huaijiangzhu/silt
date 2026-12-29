@@ -1,14 +1,16 @@
-"""Resolve one experiment's train and validation sets before fitting BPE."""
+"""Resolve one experiment's train and validation sets for tokenizer or model training."""
 
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.compute as pc
 import torch
 
 from silt.config import PredefinedSplitConfig, RandomSplitConfig, SplitConfig
-from silt.data.documents import SourceSplit
+from silt.data.documents import SourceSplit, load_documents
 
 
 @dataclass(frozen=True)
@@ -17,6 +19,18 @@ class DocumentSplits:
 
     training: dict[str, list[str]]
     validation: dict[str, list[str]]
+
+
+def load_document_splits(
+    path: str | Path,
+    *,
+    source: str | Sequence[str],
+    version: int | None,
+    config: SplitConfig,
+) -> tuple[DocumentSplits, int]:
+    """Apply the same snapshot selection and holdout rules for both trainers."""
+    rows, version = load_documents(path, source=source, version=version)
+    return split_documents(rows, config), version
 
 
 def _sample_validation_texts(

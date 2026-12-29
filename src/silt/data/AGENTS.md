@@ -1,7 +1,8 @@
 # Documents and batches
 
-Keep the split deterministic for a fixed snapshot and seed. Fit the tokenizer
-before sampling so changing the token mixture leaves the vocabulary unchanged.
+Keep the split deterministic for a fixed snapshot and seed. Both trainers use
+`load_document_splits`. Model training loads an existing tokenizer before
+sampling so changing the token mixture leaves the vocabulary unchanged.
 
 The `silt.data` package in `src/silt/data/` handles documents, sampling and
 batching. Keep local files under the ignored `datasets/` directory. For an
@@ -28,7 +29,7 @@ texts across sources with the split seed, rounding down with a minimum of one.
 A lone distinct candidate stays in training if published validation exists.
 Reject empty training or validation sets. Test rows never reach evaluation.
 
-Fit one shared Unicode BPE on the resulting training texts only.
+Only `silt-train-tokenizer` fits Unicode BPE, using the resulting training texts.
 `DocumentDataset` caches each complete tokenized document with BOS and EOS.
 
 ## Training mixture

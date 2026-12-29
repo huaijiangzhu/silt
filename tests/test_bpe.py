@@ -24,17 +24,60 @@ class UnicodeBPETest(unittest.TestCase):
         """A validation-only grapheme must fall back to bytes even at full coverage."""
         tokenizer = fit_tokenizer(
             UnicodeBPEConfig(type="unicode_bpe", vocab_size=300, character_coverage=1),
-            ["甲"],
+            {"chat": ["甲"]},
         )
         self.assertEqual(tokenizer.vocab_size, ALPHABET_START + 1)
         self.assertEqual(
             tokenizer.encode("乙")[1:-1], [BYTE_START + b for b in "乙".encode()]
         )
 
+    def test_equal_source_coverage(self) -> None:
+        """A long source and a single emoji each contribute half the alphabet mass."""
+        tokenizer = UnicodeBPE.fit(
+            {"small": ["👩🏾‍💻"], "large": ["a" * 100] * 50},
+            vocab_size=300,
+            character_coverage=0.5,
+        )
+        # A tie goes to "a" in Unicode order. Counting code points would favor the emoji.
+        self.assertEqual(tokenizer.alphabet, ["a"])
+        tokenizer = UnicodeBPE.fit(
+            {"long": ["z" * 100], "short": ["a"]},
+            vocab_size=300,
+            character_coverage=0.5,
+        )
+        self.assertEqual(tokenizer.alphabet, ["a"])
+
+    def test_equal_source_merges(self) -> None:
+        """Rank pairs by occurrences per source grapheme across multiple merges."""
+        large = ["abcdef"] * 100
+        small = ["xyz"] * 2
+        for sources in (
+            {"large": large, "small": small},
+            {"small": small, "large": large * 2},
+        ):
+            tokenizer = UnicodeBPE.fit(
+                sources, vocab_size=ALPHABET_START + 9 + 2, character_coverage=1
+            )
+            # "xy" and then "xy" + "z" each score 1/3. Each large-source pair scores 1/6.
+            self.assertEqual(len(tokenizer.encode("xyz")), 3)
+            self.assertEqual(len(tokenizer.encode("abcdef")), 8)
+
+    def test_source_weight_does_not_duplicate_occurrences(self) -> None:
+        """Even a heavily weighted pair must occur at least twice."""
+        tokenizer = UnicodeBPE.fit(
+            {"large": ["abcd"] * 100, "small": ["xy"]},
+            vocab_size=300,
+            character_coverage=1,
+        )
+        self.assertEqual(len(tokenizer.encode("xy")), 4)
+        self.assertEqual(len(tokenizer.encode("abcd")), 3)
+
     def test_alphabet_and_bytes(self) -> None:
         """Keep a frequent emoji intact and round-trip rare and unseen Unicode."""
         emoji = "👩🏾‍💻"
-        tok = UnicodeBPE.fit([emoji * 4 + "甲"], vocab_size=300, character_coverage=0.8)
+        tok = UnicodeBPE.fit(
+            {"chat": [emoji * 4 + "甲"]}, vocab_size=300, character_coverage=0.8
+        )
         self.assertEqual(tok.alphabet, [emoji])
         self.assertEqual(tok.encode(emoji), [1, ALPHABET_START, 2])
         self.assertEqual(
@@ -61,7 +104,7 @@ class UnicodeBPETest(unittest.TestCase):
             character_coverage=0.8,
             preserve_emoji=True,
         )
-        tok = fit_tokenizer(config, [text])
+        tok = fit_tokenizer(config, {"chat": [text]})
         restored = tokenizer_from_state(json.loads(json.dumps(tok.state_dict())))
         self.assertCountEqual(restored.alphabet, ["甲", *emoji])
         for unit in emoji:
@@ -76,24 +119,29 @@ class UnicodeBPETest(unittest.TestCase):
     def test_emoji_budget(self) -> None:
         """Use a merge slot for a rare emoji only when requested."""
         docs = ["甲甲甲甲😂"]
-        baseline = UnicodeBPE.fit(docs, vocab_size=262, character_coverage=0.8)
+        baseline = UnicodeBPE.fit(
+            {"chat": docs}, vocab_size=262, character_coverage=0.8
+        )
         self.assertEqual(baseline.alphabet, ["甲"])
         self.assertEqual(len(baseline.encode("甲甲")), 3)
         tok = UnicodeBPE.fit(
-            docs, vocab_size=262, character_coverage=0.8, preserve_emoji=True
+            {"chat": docs}, vocab_size=262, character_coverage=0.8, preserve_emoji=True
         )
         self.assertEqual(tok.vocab_size, baseline.vocab_size)
         self.assertEqual(tok.alphabet, ["甲", "😂"])
         self.assertEqual(len(tok.encode("甲甲")), 4)
         with self.assertRaisesRegex(ValueError, "262"):
             UnicodeBPE.fit(
-                docs, vocab_size=261, character_coverage=0.8, preserve_emoji=True
+                {"chat": docs},
+                vocab_size=261,
+                character_coverage=0.8,
+                preserve_emoji=True,
             )
 
     def test_ranked_merges(self) -> None:
         """Merge frequent pairs first, resolving repeats left to right."""
         docs = ["aaaaa", "aaaaa", "aaaa", "ab"]
-        tok = UnicodeBPE.fit(docs, vocab_size=264, character_coverage=1)
+        tok = UnicodeBPE.fit({"chat": docs}, vocab_size=264, character_coverage=1)
         self.assertEqual(tok.vocab_size, 264)
         self.assertEqual(tok.encode("aaaaa"), [1, 263, 260, 2])
         self.assertEqual(tok.encode("ab"), [1, 260, 261, 2])
@@ -102,7 +150,7 @@ class UnicodeBPETest(unittest.TestCase):
     def test_boundaries_and_reload(self) -> None:
         """Keep classes separate and preserve whitespace across a reload."""
         docs = ["学习Bücher 233？！\n"] * 3 + ["abc", "def"]
-        tok = UnicodeBPE.fit(docs, vocab_size=320, character_coverage=1)
+        tok = UnicodeBPE.fit({"chat": docs}, vocab_size=320, character_coverage=1)
         self.assertLess(tok.vocab_size, 320)
         state = json.loads(json.dumps(tok.state_dict()))
         restored = tokenizer_from_state(state)
@@ -114,13 +162,15 @@ class UnicodeBPETest(unittest.TestCase):
             ["学习", "Bücher", " ", "233", "？！", "\n"],
         )
         self.assertEqual(len(tok.encode("abcdef")), 8)
-        other = UnicodeBPE.fit(docs[::-1], vocab_size=320, character_coverage=1)
+        other = UnicodeBPE.fit(
+            {"chat": docs[::-1]}, vocab_size=320, character_coverage=1
+        )
         self.assertEqual(other.state_dict(), tok.state_dict())
 
     def test_latin_prefix(self) -> None:
         """Attach only the last space to a Latin run, preserving grapheme clusters."""
         text = "我  Bu\u0308cher 你\tOK 12! 1️⃣"
-        tok = UnicodeBPE.fit([text] * 3, vocab_size=320, character_coverage=1)
+        tok = UnicodeBPE.fit({"chat": [text] * 3}, vocab_size=320, character_coverage=1)
         self.assertEqual(
             [tok.decode([i]) for i in tok.encode(text)[1:-1]],
             [
@@ -148,7 +198,7 @@ class UnicodeBPETest(unittest.TestCase):
     def test_hard_boundaries(self) -> None:
         """Keep repeated emoji, document edges and special tokens out of merges."""
         docs = ["aa😂😂bb"] * 4
-        tok = UnicodeBPE.fit(docs, vocab_size=320, character_coverage=1)
+        tok = UnicodeBPE.fit({"chat": docs}, vocab_size=320, character_coverage=1)
         ids = tok.encode(docs[0])
         self.assertEqual(ids[0], SpecialToken.BOS)
         self.assertEqual(ids[-1], SpecialToken.EOS)
@@ -157,7 +207,9 @@ class UnicodeBPETest(unittest.TestCase):
 
     def test_byte_boundaries(self) -> None:
         """No merge may cross an excluded grapheme or consume its bytes."""
-        tok = UnicodeBPE.fit(["aa甲aa"] * 4, vocab_size=300, character_coverage=0.8)
+        tok = UnicodeBPE.fit(
+            {"chat": ["aa甲aa"] * 4}, vocab_size=300, character_coverage=0.8
+        )
         self.assertEqual(tok.vocab_size, ALPHABET_START + 2)
         self.assertEqual(len(tok.encode("aa甲aa")), 7)
 
@@ -169,7 +221,7 @@ class UnicodeBPETest(unittest.TestCase):
                     type="unicode_bpe", vocab_size=size, character_coverage=coverage
                 )
         with self.assertRaisesRegex(ValueError, "262"):
-            UnicodeBPE.fit(["ab"], vocab_size=261, character_coverage=1)
+            UnicodeBPE.fit({"chat": ["ab"]}, vocab_size=261, character_coverage=1)
 
 
 class ByteGenerationTest(unittest.TestCase):
