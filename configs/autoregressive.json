@@ -19,7 +19,13 @@
       "seed": 42
     }
   },
-  "frequency_exponent": 0.5,
+  "document_selection": {
+    "default": {
+      "type": "downsample_duplicates",
+      "exponent": 0.5
+    },
+    "by_source": {}
+  },
   "token_mixture": {
     "wechat": 0.3,
     "weibo": 0.7

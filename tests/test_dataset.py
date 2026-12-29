@@ -10,45 +10,46 @@ import pyarrow as pa
 import torch
 
 from silt.config import RandomSplitConfig
-from silt.data import DocumentDataset, PackedDataset
+from silt.data import pack_documents, tokenize_documents
 from silt.data.documents import load_documents
 from silt.data.splits import split_documents
 from silt.tokenizers import SpecialToken, UnicodeBPE
 from tests import make_test_batch
 
 
-class DocumentDatasetTest(unittest.TestCase):
+class DocumentPackingTest(unittest.TestCase):
     """Check document sampling and transitions across sample boundaries."""
 
     def test_whole_documents(self) -> None:
         """Encode only requested rows and retain no tensor between draws."""
         tokenizer = UnicodeBPE(list("abcd"), [])
         with patch.object(tokenizer, "encode", wraps=tokenizer.encode) as encode:
-            documents = DocumentDataset(["abcd", "a", "abcd"], tokenizer)
-            self.assertEqual(len(documents), 3)
+            texts = ["abcd", "a", "abcd"]
+            documents = tokenize_documents((texts[i] for i in [0, 0, 2]), tokenizer)
             encode.assert_not_called()
-            first = documents[0]
+            first = next(documents)
             encode.assert_called_once_with("abcd")
             first[1] = SpecialToken.PAD
-            torch.testing.assert_close(documents[0], documents[2])
+            second, third = documents
+            torch.testing.assert_close(second, third)
             self.assertEqual(encode.call_args_list, [call("abcd")] * 3)
-        self.assertEqual(documents[0].tolist(), tokenizer.encode("abcd"))
-        groups = PackedDataset(
-            "test",
-            documents,
+        self.assertEqual(second.tolist(), tokenizer.encode("abcd"))
+        groups = pack_documents(
+            tokenize_documents(texts, tokenizer),
             context_length=3,
             max_targets_per_sample=2,
             split_to_fit=False,
         )
-        samples = itertools.chain.from_iterable(group for _, group in groups)
+        samples = itertools.chain.from_iterable(groups)
         self.assertEqual([len(s) - 1 for s in samples], [2, 2, 1, 2, 2, 2, 1])
         with self.assertRaises(ValueError):
-            PackedDataset(
-                "test",
-                documents,
-                context_length=3,
-                max_targets_per_sample=0,
-                split_to_fit=False,
+            next(
+                pack_documents(
+                    [],
+                    context_length=3,
+                    max_targets_per_sample=0,
+                    split_to_fit=False,
+                )
             )
 
     def test_document_isolation(self) -> None:
@@ -83,14 +84,13 @@ class DocumentDatasetTest(unittest.TestCase):
         actual = Counter()
         for split in (train, val):
             starts = Counter()
-            groups = PackedDataset(
-                "weibo",
-                DocumentDataset(split, tokenizer),
+            groups = pack_documents(
+                tokenize_documents(split, tokenizer),
                 max_targets_per_sample=2,
                 context_length=3,
                 split_to_fit=False,
             )
-            for _, group in groups:
+            for group in groups:
                 batch = make_test_batch(group)
                 self.assertLessEqual(
                     batch.packing.sample_offsets.diff().max().item(), 2

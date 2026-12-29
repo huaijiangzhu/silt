@@ -3,7 +3,7 @@
 from collections import Counter
 from collections.abc import Iterable
 from itertools import groupby
-from operator import itemgetter
+from operator import attrgetter
 
 import torch
 
@@ -21,13 +21,13 @@ def build_next_token_batch(groups: Iterable[SourceGroup]) -> PackedBatch:
     targets = []
     lengths = []
     tokens_by_source: Counter[str] = Counter()
-    for source, samples in groups:
-        for sample in samples:
+    for group in groups:
+        for sample in group.samples:
             inputs.append(sample[:-1])
             targets.append(sample[1:])
             num_targets = len(sample) - 1
             lengths.append(num_targets)
-            tokens_by_source[source] += num_targets
+            tokens_by_source[group.source] += num_targets
 
     return PackedBatch(
         input_ids=torch.cat(inputs),
@@ -43,5 +43,5 @@ def build_next_token_batches_by_source(
     """Build a separate next-token batch whenever the source changes."""
     return [
         (source, build_next_token_batch(source_groups))
-        for source, source_groups in groupby(groups, key=itemgetter(0))
+        for source, source_groups in groupby(groups, key=attrgetter("source"))
     ]

@@ -54,7 +54,7 @@ class ValidationSplitTest(unittest.TestCase):
                 self.assertEqual(data.version, 1)
                 self.assertEqual(data.document_counts, {"train": 2, "val": 2})
                 self.assertEqual(data.tokenizer.state_dict(), expected.state_dict())
-                batch = next(iter(data.training_loader))
+                batch = next(data.training_batches())
                 self.assertEqual(batch.tokens_by_source, {"chat": 128})
                 self.assertEqual(
                     batch.target_ids.tolist(), expected.encode("a")[1:] * 64

@@ -175,15 +175,36 @@ class ConfigTest(unittest.TestCase):
         with self.assertRaises(ValidationError):
             TrainingConfig.model_validate(settings)
 
+    def test_document_selection(self) -> None:
+        """Parse duplicate selection separately for the default and each override."""
+        preset = json.loads(TINY_CONFIG_PATH.read_text())
+        self.assertEqual(
+            TrainingConfig.model_validate(preset).document_selection.default.type, "all"
+        )
+        policy = preset["document_selection"]
+        policy["by_source"] = {
+            "chat": {"type": "downsample_duplicates", "exponent": 0.5}
+        }
+        parsed = TrainingConfig.model_validate(preset)
+        self.assertEqual(parsed.model_dump(mode="json"), preset)
+        for invalid in (
+            {"type": "all", "exponent": 0.5},
+            {"type": "downsample_duplicates"},
+            {"type": "unknown"},
+            *(
+                {"type": "downsample_duplicates", "exponent": x}
+                for x in (0, -1, True, "1", 1.1)
+            ),
+        ):
+            policy["by_source"]["chat"] = invalid
+            with self.subTest(invalid=invalid), self.assertRaises(ValidationError):
+                TrainingConfig.model_validate(preset)
+
     def test_mixture_settings(self) -> None:
         """Allow any finite positive relative weight for a source."""
         values = json.loads(TINY_CONFIG_PATH.read_text())
         config = TrainingConfig.model_validate(values)
-        self.assertEqual(config.frequency_exponent, 0)
         self.assertEqual(config.token_mixture, {})
-        for value in (-0.1, 1.1):
-            with self.assertRaises(ValidationError):
-                TrainingConfig.model_validate({**values, "frequency_exponent": value})
         weights = {"a": 3, "b": 7}
         weighted = TrainingConfig.model_validate({**values, "token_mixture": weights})
         self.assertEqual(weighted.token_mixture, weights)

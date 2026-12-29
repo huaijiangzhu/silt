@@ -9,7 +9,7 @@ from torch.nn import functional as F
 from torch.nn.utils.rnn import pad_sequence
 
 from silt.config import AutoregressiveConfig
-from silt.data import SequencePacking, build_next_token_batch
+from silt.data import SequencePacking, SourceGroup, build_next_token_batch
 from silt.models import AutoregressiveModel
 from silt.tokenizers import SpecialToken
 
@@ -36,7 +36,9 @@ def check_parity(
 ) -> dict[str, float]:
     """Check valid logits and every parameter gradient with dropout disabled."""
     device = next(model.parameters()).device
-    batch = build_next_token_batch([("synthetic", samples)]).to(str(device))
+    batch = build_next_token_batch([SourceGroup(0, "synthetic", samples)]).to(
+        str(device)
+    )
     padded = pad_sequence(samples, batch_first=True).to(device)
     targets = padded[:, 1:]
     model.eval()
@@ -75,7 +77,7 @@ def benchmark(iterations: int) -> None:
     lengths = torch.randint(16, 33, (84,)).tolist()
     samples = [torch.randint(1, vocab_size, (n + 1,)) for n in lengths]
     print(json.dumps(check_parity(model, samples)))
-    packed = build_next_token_batch([("synthetic", samples)]).to("cuda")
+    packed = build_next_token_batch([SourceGroup(0, "synthetic", samples)]).to("cuda")
     padded = pad_sequence(samples, batch_first=True).cuda()
     for name, inputs, targets, packing in [
         ("padded", padded[:, :-1], padded[:, 1:], None),

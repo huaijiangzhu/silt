@@ -6,7 +6,7 @@ from pathlib import Path
 import torch
 
 from silt.config import TokenizerTrainingConfig
-from silt.data import PackedBatch, build_next_token_batch
+from silt.data import PackedBatch, SourceGroup, build_next_token_batch
 from silt.train_tokenizer import train_tokenizer
 
 TINY_CONFIG_PATH = Path(__file__).parent / "fixtures" / "tiny.json"
@@ -36,4 +36,4 @@ def train_test_tokenizer(path: Path) -> str:
 
 def make_test_batch(samples: list[torch.Tensor]) -> PackedBatch:
     """Build a next-token batch for synthetic samples from a single source."""
-    return build_next_token_batch([("test", samples)])
+    return build_next_token_batch([SourceGroup(0, "test", samples)])

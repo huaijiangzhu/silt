@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from torch.nn import functional as F
 
 from silt.config import AutoregressiveConfig, MixedBlockDiffusionConfig, TrainingConfig
-from silt.data import DocumentDataset, PackedDataset
+from silt.data import SourceGroup, pack_documents, tokenize_documents
 from silt.data.diffusion import build_denoising_batch
 from silt.data.diffusion.blocks import pack_mixed_blocks, sample_block_sizes
 from silt.diffusion import denoising_loss
@@ -81,14 +81,13 @@ class MixedBlocksTest(unittest.TestCase):
         settings = config()
         tokenizer = UnicodeBPE(list("abc"), [])
         text = "abc" * 10
-        groups = PackedDataset(
-            "test",
-            DocumentDataset([text], tokenizer),
+        groups = pack_documents(
+            tokenize_documents([text], tokenizer),
             context_length=settings.context_length,
             max_targets_per_sample=settings.max_targets_per_sample,
             split_to_fit=False,
         )
-        samples = [sample for _, group in groups for sample in group]
+        samples = [sample for group in groups for sample in group]
         self.assertEqual([len(sample) for sample in samples], [16, 16, 2])
         batch = make_test_batch(samples)
         self.assertEqual(batch.target_ids.tolist(), tokenizer.encode(text)[1:])
@@ -175,19 +174,18 @@ class MixedBlocksTest(unittest.TestCase):
         model = DiffusionModel(config(), vocab_size=264)
         samples = [torch.tensor([260, 261, 262, 2]), torch.tensor([1, 2])]
         batch = make_test_batch(samples)
-        rng = torch.Generator()
-        before = rng.get_state()
+        before = torch.get_rng_state()
         with patch(
             "silt.data.diffusion.masking.sample_block_sizes",
             return_value=torch.tensor([1, 1]),
         ):
             prepared = build_denoising_batch(
-                [("test", samples)],
+                [SourceGroup(0, "test", samples)],
                 mask_id=model.mask_id,
-                rng=rng,
+                seed=0,
                 block_sizes=model.config.training_block_sizes,
             )
-        torch.testing.assert_close(rng.get_state(), before)
+        torch.testing.assert_close(torch.get_rng_state(), before)
         torch.testing.assert_close(prepared.input_ids, batch.input_ids)
         torch.testing.assert_close(prepared.target_ids, batch.target_ids)
         torch.testing.assert_close(prepared.prediction_slots, torch.arange(4))
@@ -212,9 +210,9 @@ class MixedBlocksTest(unittest.TestCase):
             ) as draw,
         ):
             prepared = build_denoising_batch(
-                [("test", samples)],
+                [SourceGroup(0, "test", samples)],
                 mask_id=model.mask_id,
-                rng=torch.Generator(),
+                seed=0,
                 block_sizes=model.config.training_block_sizes,
             )
         self.assertEqual(draw.call_args.args[0], 3)
@@ -242,9 +240,9 @@ class MixedBlocksTest(unittest.TestCase):
             torch.autocast("cuda", dtype=torch.bfloat16),
         ):
             prepared = build_denoising_batch(
-                [("test", samples)],
+                [SourceGroup(0, "test", samples)],
                 mask_id=model.mask_id,
-                rng=torch.Generator().manual_seed(0),
+                seed=0,
                 block_sizes=model.config.training_block_sizes,
             )
             actual = denoising_loss(model, prepared.to("cuda", non_blocking=True))

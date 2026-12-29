@@ -124,7 +124,7 @@ def train(args: argparse.Namespace) -> None:
     start = interval_start = time.monotonic()
     total = torch.zeros((), device="cuda")
     count = 0
-    for step, batch in enumerate(data.training_loader, 1):
+    for step, batch in enumerate(data.training_batches(), 1):
         n = batch.num_targets
         tokens_seen += n
         tokens_by_source.update(batch.tokens_by_source)

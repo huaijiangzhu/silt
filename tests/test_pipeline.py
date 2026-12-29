@@ -1,7 +1,9 @@
 """Check the data pipeline on CPU without starting a training run."""
 
 import unittest
+from collections import Counter
 from dataclasses import asdict
+from itertools import islice
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -12,15 +14,16 @@ import torch
 from torch.utils.data import DataLoader
 
 from silt.config import PredefinedSplitConfig, TrainingConfig
-from silt.data import PackedBatch
+from silt.data import PackedBatch, SourceGroup
 from silt.data.diffusion import DenoisingBatch
-from silt.data.pipeline import load_training_data
+from silt.data.pipeline import TrainingData, load_training_data
+from silt.data.splits import DocumentSplits
 from silt.tokenizers import UnicodeBPE, save_tokenizer
 from tests import TINY_CONFIG_PATH
 
 
 class TrainingDataTest(unittest.TestCase):
-    """Exercise the split, vocabulary, training epochs and validation together."""
+    """Exercise the split, vocabulary, training draws and validation together."""
 
     def test_sampling_only_changes_training_batches(self) -> None:
         """Use a fixed external vocabulary even when its alphabet differs from training."""
@@ -48,7 +51,7 @@ class TrainingDataTest(unittest.TestCase):
         self.assertEqual(data.document_counts, {"train": 2, "val": 2})
         self.assertEqual(data.version, 1)
         self.assertEqual(data.tokenizer.state_dict(), tokenizer.state_dict())
-        train_batches = iter(data.training_loader)
+        train_batches = data.training_batches()
         for _ in range(2):
             training = next(train_batches)
             self.assertEqual(
@@ -89,7 +92,7 @@ class TrainingDataTest(unittest.TestCase):
             ) as encode:
                 data = load_training_data(path, source="all", version=1, config=config)
                 encode.assert_not_called()
-                train_batches = iter(data.training_loader)
+                train_batches = data.training_batches()
                 first = next(train_batches)
                 second = next(train_batches)
                 encode.assert_called_once_with(data.tokenizer, text)
@@ -115,7 +118,7 @@ class TrainingDataTest(unittest.TestCase):
                 )
 
     def test_independent_streams_for_both_objectives(self) -> None:
-        """Mixture draws stay stable across source epochs, reweighting duplicates and masking."""
+        """Mixture draws stay stable across source sizes, reweighting duplicates and masking."""
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "documents.lance"
             # The sources have different duplicate counts and pass lengths.
@@ -150,11 +153,14 @@ class TrainingDataTest(unittest.TestCase):
                         tokens_per_block=4,
                         training_block_sizes=[1, 4, 8],
                     )
-                    base["frequency_exponent"] = 1.0
+                    base["document_selection"]["default"] = {
+                        "type": "downsample_duplicates",
+                        "exponent": 1.0,
+                    }
                 config = TrainingConfig.model_validate(base)
                 data = load_training_data(path, source="all", version=1, config=config)
                 history = []
-                for batch in data.training_loader:
+                for batch in data.training_batches():
                     history.append(batch.tokens_by_source)
                     for count in batch.tokens_by_source.values():
                         self.assertEqual(count % config.model.context_length, 0)
@@ -178,6 +184,63 @@ class TrainingDataTest(unittest.TestCase):
                 draws.append(history)
             self.assertTrue(any(len(batch) == 2 for batch in draws[0]))
             self.assertEqual(draws[0], draws[1])
+
+    def test_source_local_selection(self) -> None:
+        """Changing eligibility in one source leaves the mixture and other rows alone."""
+        settings = TrainingConfig.model_validate_json(
+            TINY_CONFIG_PATH.read_bytes()
+        ).model_dump()
+        settings.update(
+            max_training_tokens=128 * 64, token_mixture={"chat": 0.3, "posts": 0.7}
+        )
+        rows = {
+            "chat": ["a"] * 16 + list("bcdefgh"),
+            "posts": ["i" * 145, "j", "k" * 9, "l" * 32],
+        }
+        tokenizer = UnicodeBPE(list("abcdefghijkl"), [])
+        splits = DocumentSplits(training=rows, validation={"chat": ["a", "a"]})
+        baseline = TrainingData(
+            tokenizer, splits, 1, TrainingConfig.model_validate(settings)
+        )
+        settings["document_selection"]["by_source"] = {
+            "chat": {"type": "downsample_duplicates", "exponent": 0.5}
+        }
+        changed = TrainingData(
+            tokenizer, splits, 1, TrainingConfig.model_validate(settings)
+        )
+        with patch("silt.data.sampler.Counter", wraps=Counter) as count_texts:
+            original = list(baseline.training_dataset)
+            count_texts.assert_not_called()
+            filtered = list(changed.training_dataset)
+            next(iter(changed.training_dataset))
+            count_texts.assert_called_once_with(rows["chat"])
+        self.assertEqual([g.source for g in original], [g.source for g in filtered])
+        self.assertEqual({g.source for g in original}, set(rows))
+        for old, new in zip(original, filtered, strict=True):
+            self.assertEqual(old.index, new.index)
+            if old.source == "posts":
+                torch.testing.assert_close(old.samples, new.samples)
+        repeated_id = tokenizer.encode("a")[1]
+
+        def num_repeats(groups: list[SourceGroup]) -> int:
+            """Count single-token texts in the selected source."""
+            return sum(
+                sample[1].item() == repeated_id
+                for group in groups
+                if group.source == "chat"
+                for sample in group.samples
+            )
+
+        self.assertLess(num_repeats(filtered), num_repeats(original))
+        # Adding a source before "posts" must not renumber the existing RNG streams.
+        extra = DocumentSplits(
+            training={**rows, "articles": ["i"]}, validation=splits.validation
+        )
+        expanded = TrainingData(tokenizer, extra, 1, changed.config)
+        for name in rows:
+            _, before = changed.training_dataset.sources[name]
+            _, after = expanded.training_dataset.sources[name]
+            self.assertEqual(list(islice(before, 100)), list(islice(after, 100)))
 
     def test_validation_source_boundary_inside_loader_batch(self) -> None:
         """Keep document context and isolate sources across successive loader batches."""
@@ -251,15 +314,27 @@ class TrainingDataTest(unittest.TestCase):
             training_block_sizes=[1, 4, 8],
         )
         settings["split"] = {"type": "predefined"}
+        settings["document_selection"]["default"] = {
+            "type": "downsample_duplicates",
+            "exponent": 0.5,
+        }
         settings["max_training_tokens"] = 3 * settings["tokens_per_batch"] + 1
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "documents.lance"
             lance.write_dataset(
                 pa.table(
                     {
-                        "source": ["a", "a", "b", "b"],
-                        "text": ["ab" * 10, "aa" * 12, "ba" * 10, "bb" * 12],
-                        "source_split": ["train", "validation"] * 2,
+                        "source": ["a", "a", "b", "b", "a", "a"],
+                        "text": [
+                            "ab" * 10,
+                            "aa" * 12,
+                            "ba" * 10,
+                            "bb" * 12,
+                            "ab" * 10,
+                            "ba" * 27,
+                        ],
+                        "source_split": ["train", "validation"] * 2
+                        + ["train", "train"],
                     }
                 ),
                 str(path),
@@ -280,26 +355,38 @@ class TrainingDataTest(unittest.TestCase):
                 config=TrainingConfig.model_validate(settings),
             )
 
-        self.assertIsInstance(data.training_loader, DataLoader)
-        self.assertEqual(data.training_loader.batch_size, 2)
-        self.assertEqual(data.training_loader.num_workers, 1)
-        self.assertEqual(data.training_loader.prefetch_factor, 2)
-        self.assertEqual(reference.training_loader.num_workers, 0)
-        self.assertEqual(
-            data.validation_loader.batch_size, data.training_loader.batch_size
-        )
+        self.assertIsInstance(data.validation_loader, DataLoader)
+        self.assertEqual(data.validation_loader.batch_size, 2)
+        self.assertEqual(data.validation_loader.num_workers, 1)
+        self.assertEqual(data.validation_loader.prefetch_factor, 2)
+        self.assertEqual(reference.validation_loader.num_workers, 0)
         self.assertTrue(data.validation_loader.persistent_workers)
 
         rng_state = torch.get_rng_state()
-        actual = list(data.training_loader)
+        with patch("silt.data.pipeline.DataLoader", wraps=DataLoader) as loader:
+            actual = list(data.training_batches())
+            self.assertEqual(loader.call_args.kwargs["num_workers"], 1)
+            self.assertEqual(loader.call_args.kwargs["prefetch_factor"], 2)
+            self.assertEqual(loader.call_args.kwargs["batch_size"], 2)
         self.assertEqual(len(actual), 4)
-        for batch, expected in zip(actual, reference.training_loader, strict=True):
+        for batch, expected in zip(actual, reference.training_batches(), strict=True):
             self.assertIsInstance(batch, DenoisingBatch)
             self.assertEqual(batch.num_targets, config.tokens_per_batch)
             self.assertEqual(sum(batch.tokens_by_source.values()), batch.num_targets)
             torch.testing.assert_close(asdict(batch), asdict(expected), rtol=0, atol=0)
 
-        other_noise = list(changed.training_loader)
+        # Interleave two fresh passes after exhausting the first one. Neither
+        # the document cursors nor the noise may depend on the order of reads.
+        left, right = reference.training_batches(), reference.training_batches()
+        for expected in actual:
+            for stream in (left, right):
+                torch.testing.assert_close(
+                    asdict(next(stream)), asdict(expected), rtol=0, atol=0
+                )
+        self.assertIsNone(next(left, None))
+        self.assertIsNone(next(right, None))
+
+        other_noise = list(changed.training_batches())
         self.assertEqual(
             [b.tokens_by_source for b in actual],
             [b.tokens_by_source for b in other_noise],

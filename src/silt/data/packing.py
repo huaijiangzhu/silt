@@ -4,7 +4,14 @@ from dataclasses import dataclass, field
 
 import torch
 
-type SourceGroup = tuple[str, list[torch.Tensor]]
+
+@dataclass(frozen=True)
+class SourceGroup:
+    """Samples from one source, numbered in the combined stream before prefetch."""
+
+    index: int
+    source: str
+    samples: list[torch.Tensor]
 
 
 def cumulative_offsets(lengths: torch.Tensor) -> torch.Tensor:

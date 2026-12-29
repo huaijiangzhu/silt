@@ -4,16 +4,18 @@ from unittest.mock import call, patch
 import torch
 
 from silt.data import (
-    DocumentDataset,
     PackedDataset,
+    SourceGroup,
     build_next_token_batch,
+    pack_documents,
 )
+from silt.data.dataset import concatenate_sources
 from silt.tokenizers import SpecialToken, UnicodeBPE
 from tests import make_test_batch
 
 
 class DataLoaderTest(unittest.TestCase):
-    """Check collation, batch order and epoch selection."""
+    """Check collation, batch order and source selection."""
 
     def test_build_next_token_batch(self) -> None:
         """Pair tokens within each sample and count all targets from each source."""
@@ -21,7 +23,9 @@ class DataLoaderTest(unittest.TestCase):
             torch.tensor([SpecialToken.BOS, 4, 5, SpecialToken.EOS]),
             torch.tensor([SpecialToken.BOS, 6, SpecialToken.EOS]),
         ]
-        batch = build_next_token_batch([("a", samples[:1]), ("b", samples[1:])])
+        batch = build_next_token_batch(
+            [SourceGroup(0, "a", samples[:1]), SourceGroup(1, "b", samples[1:])]
+        )
         self.assertEqual(batch.tokens_by_source, {"a": 3, "b": 2})
         self.assertEqual(batch.input_ids.tolist(), [1, 4, 5, 1, 6])
         self.assertEqual(batch.target_ids.tolist(), [4, 5, 2, 6, 2])
@@ -42,36 +46,36 @@ class DataLoaderTest(unittest.TestCase):
 
     def test_validation_batches(self) -> None:
         """Keep the partial tail and reproduce the same groups on every pass."""
-        dataset = DocumentDataset(
-            ["ab", "c", "de", "fgh"], UnicodeBPE(list("abcdefgh"), [])
-        )
         packed = PackedDataset(
-            "test",
-            dataset,
+            sources={"test": (["ab", "c", "de", "fgh"], range(4))},
+            combine_sources=concatenate_sources,
+            tokenizer=UnicodeBPE(list("abcdefgh"), []),
             max_targets_per_sample=4,
             split_to_fit=False,
             context_length=5,
         )
         for _ in range(2):
             self.assertEqual(
-                [sum(len(s) - 1 for s in group) for _, group in packed],
+                [sum(len(s) - 1 for s in group.samples) for group in packed],
                 [5, 3, 4],
             )
         with self.assertRaises(ValueError):
-            PackedDataset(
-                "test",
-                dataset,
-                max_targets_per_sample=4,
-                split_to_fit=False,
-                context_length=3,
+            next(
+                pack_documents(
+                    [],
+                    max_targets_per_sample=4,
+                    split_to_fit=False,
+                    context_length=3,
+                )
             )
 
     def test_independent_validation_passes(self) -> None:
         """Starting another pass must not reset or advance an existing iterator."""
         tokenizer = UnicodeBPE(list("abcdef"), [])
         packed = PackedDataset(
-            "test",
-            DocumentDataset(["abc", "def"], tokenizer),
+            sources={"test": (["abc", "def"], range(2))},
+            combine_sources=concatenate_sources,
+            tokenizer=tokenizer,
             max_targets_per_sample=2,
             split_to_fit=False,
             context_length=4,
@@ -94,8 +98,9 @@ class DataLoaderTest(unittest.TestCase):
         tokenizer = UnicodeBPE(list("abcdef"), [])
         with patch.object(tokenizer, "encode", wraps=tokenizer.encode) as encode:
             packed = PackedDataset(
-                "test",
-                DocumentDataset(["abc", "d", "ef"], tokenizer),
+                sources={"test": (["abc", "d", "ef"], range(3))},
+                combine_sources=concatenate_sources,
+                tokenizer=tokenizer,
                 max_targets_per_sample=2,
                 split_to_fit=False,
                 context_length=4,
@@ -107,7 +112,7 @@ class DataLoaderTest(unittest.TestCase):
             )
             encode.assert_called_once_with("abc")
             self.assertEqual(
-                [sum(len(sample) - 1 for sample in group) for _, group in batches],
+                [sum(len(sample) - 1 for sample in group.samples) for group in batches],
                 [4, 1],
             )
             self.assertEqual(
@@ -122,10 +127,12 @@ class DataLoaderTest(unittest.TestCase):
     def test_pack_across_documents_and_context_boundaries(self) -> None:
         """The last target of a cut becomes the next segment's first input."""
         docs = [torch.tensor([1, 4, 2]), torch.tensor([1, 5, 6, 7, 8, 9, 2])]
-        packed = PackedDataset(
-            "a", docs, context_length=4, max_targets_per_sample=3, split_to_fit=True
+        packed = pack_documents(
+            docs, context_length=4, max_targets_per_sample=3, split_to_fit=True
         )
-        batch = build_next_token_batch(packed)
+        batch = build_next_token_batch(
+            SourceGroup(i, "a", samples) for i, samples in enumerate(packed)
+        )
         self.assertEqual(batch.input_ids.tolist(), [1, 4, 1, 5, 6, 7, 8, 9])
         self.assertEqual(batch.target_ids.tolist(), [4, 2, 5, 6, 7, 8, 9, 2])
         self.assertEqual(batch.packing.sample_offsets.tolist(), [0, 2, 4, 7, 8])
@@ -139,8 +146,7 @@ class DataLoaderTest(unittest.TestCase):
         docs = [torch.arange(181), torch.arange(101)]
         for split, expected in [(True, [[180, 76], [24]]), (False, [[180], [100]])]:
             groups = list(
-                PackedDataset(
-                    "a",
+                pack_documents(
                     docs,
                     context_length=256,
                     max_targets_per_sample=256,
@@ -148,7 +154,7 @@ class DataLoaderTest(unittest.TestCase):
                 )
             )
             self.assertEqual(
-                [[len(sample) - 1 for sample in group] for _, group in groups], expected
+                [[len(sample) - 1 for sample in group] for group in groups], expected
             )
-            targets = torch.cat([sample[1:] for _, group in groups for sample in group])
+            targets = torch.cat([sample[1:] for group in groups for sample in group])
             torch.testing.assert_close(targets, torch.cat([doc[1:] for doc in docs]))

@@ -1,6 +1,6 @@
 """Prepare shifted next-token targets and masked blocks for a single forward."""
 
-from collections.abc import Iterable
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Self
 
@@ -62,17 +62,20 @@ def sample_timestep_mask(
 
 
 def build_denoising_batch(
-    groups: Iterable[SourceGroup],
+    groups: Sequence[SourceGroup],
     *,
     mask_id: int,
     block_sizes: tuple[int, ...],
-    rng: torch.Generator,
+    seed: int,
 ) -> DenoisingBatch:
     """Choose a block size per sample and build the inputs and targets for one update.
 
     Width one predicts every next token. Wider blocks predict only masked tokens.
     Count all original targets by source before masking.
     """
+    # The first group is the absolute position of this batch in the mixture.
+    # Earlier batches can consume arbitrary amounts of noise without affecting it.
+    rng = torch.Generator().manual_seed(seed + groups[0].index)
     batch = build_next_token_batch(groups)
     count = len(batch.packing.sample_offsets) - 1
     widths = sample_block_sizes(count, block_sizes, rng)

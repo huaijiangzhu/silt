@@ -126,6 +126,31 @@ class TokenizerTrainingConfig(BaseModel):
     split: SplitConfig
 
 
+class AllDocumentsConfig(BaseModel, frozen=True, extra="forbid"):
+    """Keep every training row, including copies of the same text."""
+
+    type: Literal["all"] = "all"
+
+
+class DuplicateDownsamplingConfig(BaseModel, frozen=True, extra="forbid"):
+    """Discount exact copies within one training source."""
+
+    type: Literal["downsample_duplicates"] = "downsample_duplicates"
+    exponent: float = Field(gt=0, le=1, strict=True)
+
+
+SelectionPolicy = Annotated[
+    AllDocumentsConfig | DuplicateDownsamplingConfig, Field(discriminator="type")
+]
+
+
+class DocumentSelectionConfig(BaseModel, frozen=True, extra="forbid"):
+    """Choose rows within each source independently of its target token share."""
+
+    default: SelectionPolicy
+    by_source: dict[str, SelectionPolicy] = Field(default_factory=dict)
+
+
 class TrainingSeeds(BaseModel):
     """Set reproducible random streams independently of the data split."""
 
@@ -157,7 +182,7 @@ class TrainingConfig(BaseModel):
     max_grad_norm: PositiveFloat
     num_threads: PositiveInt
     prefetch_depth: int = Field(ge=0, strict=True)
-    frequency_exponent: float = Field(default=0, ge=0, le=1)
+    document_selection: DocumentSelectionConfig
     token_mixture: dict[str, Annotated[float, Field(strict=True, gt=0)]] = Field(
         default_factory=dict
     )

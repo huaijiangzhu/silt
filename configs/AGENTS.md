@@ -26,8 +26,25 @@ See [sampling](../src/silt/data/AGENTS.md) and
 
 `token_mixture` sets the expected share of training targets per source.
 Normalize positive relative weights over selected sources with training data.
-Each unspecified source gets weight 1. Use `frequency_exponent` for duplicate
-downsampling within each source.
+Each unspecified source gets weight 1.
+
+`document_selection` chooses which rows are eligible within each training
+source. Both presets default to `{"type":"downsample_duplicates","exponent":0.5}`.
+Replace that rule with `{"type":"all"}` for a full shuffle without counting
+duplicates. Set `by_source` to override specific sources. For example, to
+discount copies only in one source, use the following selection.
+
+```json
+{
+  "default": {"type": "all"},
+  "by_source": {
+    "chat": {"type": "downsample_duplicates", "exponent": 0.5}
+  }
+}
+```
+
+The exponent must be in (0, 1]. Validation always visits all held-out rows
+in source order.
 
 Each source supplies `model.context_length` targets at a time. Set
 `tokens_per_batch` to a positive multiple of `model.context_length`.
@@ -46,8 +63,9 @@ Adjust `eval_interval_tokens` for shorter runs.
 The `seeds` object names the model, DataLoader, source selection, document
 order and diffusion noise streams. Both presets share the same values so
 you can switch objectives without changing the data seeds. Only mixed
-training reads `diffusion_noise`. Allocate consecutive document seeds
-starting at `document_order` in sorted source order.
+training reads `diffusion_noise`. Derive each source's document seed from
+`document_order` and its UTF-8 name. Adding another source can change the
+mixture without renumbering the original document streams.
 
 The `split` policy is independent of the training seeds. The presets use
 `predefined` with a seeded `random` policy for rows with no published label.

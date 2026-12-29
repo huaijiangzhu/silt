@@ -30,18 +30,18 @@ A lone distinct candidate stays in training if published validation exists.
 Reject empty training or validation sets. Test rows never reach evaluation.
 
 Only `silt-train-tokenizer` fits Unicode BPE, using the resulting training texts.
-`DocumentDataset` keeps the split's raw texts in memory. Indexing a row encodes
-the complete document with BOS and EOS. Keep the resulting tensor only while
-its samples are in use. A repeated draw encodes the document again.
+`tokenize_documents` encodes complete documents lazily, including BOS and
+EOS. A repeated draw encodes the document again.
 
 ## Shared loading pipeline
 
 Choose the split-specific policies in `pipeline.py`. Keep sampling, packing,
-collation and masking independent of the split. Both loaders use one
-`DocumentDataset` per source. `PackedDataset` reads indices from a sampler
-and packs the corresponding documents from that source. Each iteration
-starts a fresh sampler pass with its own packing state. Both loaders use
-PyTorch automatic batching. Only the mixed training collator draws noise.
+collation and masking independent of the split. `PackedDataset` is the only
+PyTorch dataset. Pair each source's rows with a restartable index sampler.
+Create one-shot iterators inside `__iter__` so independent readers never
+share a document cursor or a partial group. Map selected indices to text
+before `tokenize_documents` and `pack_documents`. The source combiner adds
+the source name and absolute group index. DataLoader batches the groups.
 
 A group contains samples from one source with at most `model.context_length`
 targets in total. Each sample is a view containing its conditioning token
@@ -52,24 +52,36 @@ restarts positions and has its own attention segment.
 `DataLoader` takes `tokens_per_batch // model.context_length` groups at a
 time. `build_next_token_batch` pairs each input with its successor within
 the same sample, then packs the pairs and counts targets by source.
-For mixed training, pass `build_denoising_batch` directly to the loader
-with the mask ID, block sizes and noise generator bound in `pipeline.py`.
+For mixed training, `build_denoising_batch` creates a local noise generator
+from the configured seed and the first group index in the batch. An earlier
+batch's mask draws cannot advance this generator.
 See [mixed block batches](#mixed-block-batches).
 
-## Training mixture
+## Positional sampling
 
-1. `ShuffledDocumentSampler` repeats shuffled passes over a source.
-   Each copy is kept with probability `frequency ** -frequency_exponent`.
-   With exponent 0.5 each of 16 copies has a 1 in 4 chance of being kept.
-   If a pass would be empty, draw one document according to those probabilities.
-   Draw indices before encoding so skipped rows and idle sources cost no
-   tokenization.
-2. With `split_to_fit=True`, fill each group exactly, continuing across
-   passes and splitting at the remaining capacity or the sample limit.
-3. `MixtureDataset` interleaves these groups according to `token_mixture`.
-   Normalize weights over sources with training texts. Advance only the
-   chosen source. Use independent RNGs for source selection, document
-   sampling within each source and masking.
+Both samplers in `sampler.py` expose `sample(start, count)` over an
+infinite stream of zero-based indices. A slice must match the same positions
+in a sequential read, regardless of how reads are split or interleaved.
+Pin source names, snapshot, split, settings and library versions to replay a run.
+
+1. `ShuffledSampler` counts retained document draws within one source.
+   Each permutation is seeded by its first draw. With `all`, jump directly
+   to the containing permutation. With duplicate downsampling, compute
+   each row's keep probability `frequency ** -exponent` once per source.
+   Resample independently for each permutation. If no rows survive, draw
+   one by weight. Random access then requires reconstructing preceding
+   selection lengths, without shuffling them or reading their text.
+   Training keeps a live iterator and never replays earlier draws.
+2. With `split_to_fit=True`, fill every group exactly. Carry unfinished
+   documents forward and continue sampling until the group is full.
+3. `mix_sources` uses `WeightedSampler` to choose among sorted source names
+   with replacement according to `token_mixture`. One draw advances one
+   source by one full group. Map each float64 uniform to a source by its
+   cumulative weight so every draw consumes exactly one PCG64 step.
+
+A document draw index does not locate a token inside a partially consumed
+document. A future data checkpoint would also need that token offset per
+source and the number of consumed groups, excluding prefetched work.
 
 The presets combine eight groups of 256 targets per 2,048-target update.
 With only the two configured sources selected, their expected target shares
@@ -82,10 +94,9 @@ shares. Counts refer to original targets before diffusion masking.
 
 Use one PyTorch worker per loader when prefetching. Each iterable owns
 one ordered stream. Additional workers would duplicate the stream without
-explicit sharding. Construct document and source iterators and their RNGs
-in the worker. The mixed collator receives one dedicated generator
-for the entire run.
-Keep loader seeds independent of the model RNG. The consumer submits
+explicit sharding. Cache the static selection probabilities in the training
+dataset. Start all iterators in the worker. Keep loader seeds independent
+of the model RNG. The consumer submits
 non-blocking transfers on the current CUDA stream.
 
 Training uses a single finite pass over exactly `training_steps * groups_per_batch`
@@ -94,9 +105,9 @@ only consumed targets toward the budget, including those left unmasked.
 
 ## Validation
 
-Use PyTorch's `ChainDataset` to traverse the packed sources in order.
-Each `PackedDataset` defaults to a `SequentialSampler` over its documents.
-Keep the sources in a list so each validation pass can start from the beginning.
+Use `range(len(texts))` per source and `concatenate_sources`. Each call
+to `validation_batches()` starts a sequential pass. Reuse the validation worker
+between evaluations and finish one pass before starting the next.
 With `split_to_fit=False`, cut documents only at the sample limit.
 If the next sample does not fit, end the group early without padding.
 Keep the final partial group and the final partial batch.
