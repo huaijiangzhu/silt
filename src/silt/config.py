@@ -171,7 +171,7 @@ class TrainingConfig(BaseModel):
     split: SplitConfig
     precision: Literal["fp32", "bf16"]
     max_training_tokens: PositiveInt
-    tokens_per_batch: PositiveInt
+    tokens_per_batch: int = Field(gt=0, strict=True)
     seeds: TrainingSeeds
     learning_rate: PositiveFloat
     min_learning_rate: float = Field(ge=0)
@@ -193,12 +193,8 @@ class TrainingConfig(BaseModel):
         return (self.max_training_tokens - 1) // self.tokens_per_batch + 1
 
     @model_validator(mode="after")
-    def validate_training_settings(self) -> Self:
-        """Require whole contexts per batch and a nonincreasing cosine decay."""
-        if self.tokens_per_batch % self.model.context_length:
-            raise ValueError(
-                "tokens_per_batch must be a multiple of model.context_length"
-            )
+    def validate_learning_rates(self) -> Self:
+        """Keep the cosine decay nonincreasing."""
         if self.min_learning_rate > self.learning_rate:
             raise ValueError("min_learning_rate exceeds learning_rate")
         return self

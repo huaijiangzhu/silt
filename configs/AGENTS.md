@@ -46,8 +46,10 @@ discount copies only in one source, use the following selection.
 The exponent must be in (0, 1]. Validation always visits all held-out rows
 in source order.
 
-Each source supplies `model.context_length` targets at a time. Set
-`tokens_per_batch` to a positive multiple of `model.context_length`.
+Set `tokens_per_batch` to any positive integer. Each update draws that many
+target tokens across sources in one multinomial draw using `token_mixture`.
+Individual counts fluctuate and can be zero. Changing `model.context_length`
+preserves the allocation and only changes sample boundaries.
 `model.context_length` limits the size of an independent attention segment.
 At context length 256 each sample can have 256 targets for pure AR and 255
 for mixed diffusion, which includes BOS or a carry token in the first block.

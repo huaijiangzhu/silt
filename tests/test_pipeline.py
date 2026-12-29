@@ -14,7 +14,7 @@ import torch
 from torch.utils.data import DataLoader
 
 from silt.config import PredefinedSplitConfig, TrainingConfig
-from silt.data import PackedBatch, SourceGroup
+from silt.data import PackedBatch, TokenBudgetSampler
 from silt.data.diffusion import DenoisingBatch
 from silt.data.pipeline import TrainingData, load_training_data
 from silt.data.splits import DocumentSplits
@@ -138,11 +138,11 @@ class TrainingDataTest(unittest.TestCase):
             base.update(
                 split={**base["split"], "validation_fraction": 0.2},
                 token_mixture={"a": 3, "b": 7},
-                tokens_per_batch=64,
-                max_training_tokens=32 * 64,
+                tokens_per_batch=67,
+                max_training_tokens=32 * 67,
                 prefetch_depth=0,
             )
-            base["model"]["context_length"] = 16
+            base["model"]["context_length"] = 21
             base["tokenizer"] = Path(tmp)
             save_tokenizer(UnicodeBPE(list("abcde"), []), Path(tmp) / "tokenizer.json")
             draws = []
@@ -150,6 +150,7 @@ class TrainingDataTest(unittest.TestCase):
                 if mixed:
                     base["model"].update(
                         type="mixed_block_diffusion",
+                        context_length=16,
                         tokens_per_block=4,
                         training_block_sizes=[1, 4, 8],
                     )
@@ -162,10 +163,12 @@ class TrainingDataTest(unittest.TestCase):
                 history = []
                 for batch in data.training_batches():
                     history.append(batch.tokens_by_source)
-                    for count in batch.tokens_by_source.values():
-                        self.assertEqual(count % config.model.context_length, 0)
-                    self.assertEqual(batch.num_targets, 64)
-                    self.assertLess(batch.packing.position_ids.max().item(), 16)
+                    self.assertEqual(sum(batch.tokens_by_source.values()), 67)
+                    self.assertEqual(batch.num_targets, 67)
+                    self.assertLess(
+                        batch.packing.position_ids.max().item(),
+                        config.model.context_length,
+                    )
                     if mixed:
                         self.assertIsInstance(batch, DenoisingBatch)
                         self.assertEqual(
@@ -175,15 +178,78 @@ class TrainingDataTest(unittest.TestCase):
                             batch.loss_weights.shape, batch.target_ids.shape
                         )
                     else:
-                        self.assertTrue((batch.packing.position_ids[::16] == 0).all())
                         self.assertLessEqual(
                             batch.packing.sample_offsets.diff().max().item(),
                             config.model.max_targets_per_sample,
                         )
                 self.assertEqual(len(history), 32)
                 draws.append(history)
-            self.assertTrue(any(len(batch) == 2 for batch in draws[0]))
+            expected = TokenBudgetSampler(
+                {"a": 3, "b": 7},
+                tokens_per_batch=67,
+                seed=config.seeds.source_selection,
+            )
+            self.assertEqual(draws[0], [expected.sample(i) for i in range(32)])
             self.assertEqual(draws[0], draws[1])
+
+    def test_context_length_only_changes_sample_boundaries(self) -> None:
+        """Keep the same stream of token pairs even across different document cuts."""
+        tokenizer = UnicodeBPE(list("abc"), [])
+        splits = DocumentSplits(
+            training={"a": ["abc" * 71, "ab"], "b": ["c", "ba" * 91]},
+            validation={},
+        )
+        config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
+        config.prefetch_depth = 0
+        config.tokens_per_batch = 97
+        config.token_mixture = {"a": 3, "b": 7}
+        shorter = config.model_copy(deep=True)
+        shorter.model.context_length = 13
+        long_context = TrainingData(tokenizer, splits, 1, config)
+        short_context = TrainingData(tokenizer, splits, 1, shorter)
+        for left, right in zip(
+            long_context.training_batches(),
+            short_context.training_batches(),
+            strict=True,
+        ):
+            self.assertEqual(left.tokens_by_source, right.tokens_by_source)
+            torch.testing.assert_close(left.input_ids, right.input_ids)
+            torch.testing.assert_close(left.target_ids, right.target_ids)
+            self.assertGreater(
+                len(right.packing.sample_offsets), len(left.packing.sample_offsets)
+            )
+            self.assertLessEqual(right.packing.sample_offsets.diff().max().item(), 13)
+
+    def test_target_ratios(self) -> None:
+        """A short and a long source contribute the requested share of real targets."""
+        tokenizer = UnicodeBPE(["x", "y"], [])
+        config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
+        config.token_mixture = {"long": 7, "short": 3, "unselected": 1e6}
+        config.max_training_tokens = 512 * config.tokens_per_batch
+        config.prefetch_depth = 0
+        splits = DocumentSplits(
+            training={"short": ["x"], "long": ["y" * 112]}, validation={}
+        )
+        data = TrainingData(tokenizer, splits, 1, config)
+        counts = Counter()
+        expected = {
+            name: tokenizer.encode(rows[0])[1:]
+            for name, rows in splits.training.items()
+        }
+        for batch in data.training_batches():
+            start = 0
+            for name, count in batch.tokens_by_source.items():
+                tokens = expected[name]
+                offset = counts[name] % len(tokens)
+                actual = batch.target_ids[start : start + count].tolist()
+                self.assertEqual(
+                    actual, [tokens[(offset + i) % len(tokens)] for i in range(count)]
+                )
+                start += count
+                counts[name] += count
+            self.assertEqual(start, config.tokens_per_batch)
+        self.assertEqual(counts.total(), config.max_training_tokens)
+        self.assertAlmostEqual(counts["short"] / counts.total(), 0.3, delta=0.01)
 
     def test_source_local_selection(self) -> None:
         """Changing eligibility in one source leaves the mixture and other rows alone."""
@@ -191,7 +257,9 @@ class TrainingDataTest(unittest.TestCase):
             TINY_CONFIG_PATH.read_bytes()
         ).model_dump()
         settings.update(
-            max_training_tokens=128 * 64, token_mixture={"chat": 0.3, "posts": 0.7}
+            max_training_tokens=128 * 64,
+            token_mixture={"chat": 0.3, "posts": 0.7},
+            prefetch_depth=0,
         )
         rows = {
             "chat": ["a"] * 16 + list("bcdefgh"),
@@ -209,27 +277,26 @@ class TrainingDataTest(unittest.TestCase):
             tokenizer, splits, 1, TrainingConfig.model_validate(settings)
         )
         with patch("silt.data.sampler.Counter", wraps=Counter) as count_texts:
-            original = list(baseline.training_dataset)
+            original = list(baseline.training_batches())
             count_texts.assert_not_called()
-            filtered = list(changed.training_dataset)
-            next(iter(changed.training_dataset))
+            filtered = list(changed.training_batches())
+            next(changed.training_batches())
             count_texts.assert_called_once_with(rows["chat"])
-        self.assertEqual([g.source for g in original], [g.source for g in filtered])
-        self.assertEqual({g.source for g in original}, set(rows))
-        for old, new in zip(original, filtered, strict=True):
-            self.assertEqual(old.index, new.index)
-            if old.source == "posts":
-                torch.testing.assert_close(old.samples, new.samples)
         repeated_id = tokenizer.encode("a")[1]
-
-        def num_repeats(groups: list[SourceGroup]) -> int:
-            """Count single-token texts in the selected source."""
-            return sum(
-                sample[1].item() == repeated_id
-                for group in groups
-                if group.source == "chat"
-                for sample in group.samples
+        for old, new in zip(original, filtered, strict=True):
+            self.assertEqual(old.tokens_by_source, new.tokens_by_source)
+            self.assertEqual(set(old.tokens_by_source), set(rows))
+            first_post = old.tokens_by_source["chat"]
+            torch.testing.assert_close(
+                old.target_ids[first_post:], new.target_ids[first_post:]
             )
+            torch.testing.assert_close(
+                old.input_ids[first_post:], new.input_ids[first_post:]
+            )
+
+        def num_repeats(batches: list[PackedBatch]) -> int:
+            """Only the repeated chat row contains this token."""
+            return sum((b.target_ids == repeated_id).sum().item() for b in batches)
 
         self.assertLess(num_repeats(filtered), num_repeats(original))
         # Adding a source before "posts" must not renumber the existing RNG streams.
@@ -242,7 +309,7 @@ class TrainingDataTest(unittest.TestCase):
             _, after = expanded.training_dataset.sources[name]
             self.assertEqual(list(islice(before, 100)), list(islice(after, 100)))
 
-    def test_validation_source_boundary_inside_loader_batch(self) -> None:
+    def test_validation_packs_whole_samples_per_source(self) -> None:
         """Keep document context and isolate sources across successive loader batches."""
         config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
         config.prefetch_depth = 0
@@ -292,11 +359,14 @@ class TrainingDataTest(unittest.TestCase):
                 )
         self.assertEqual(
             [(s, b.num_targets) for s, b in batches],
-            [("a", 80), ("a", 40), ("b", 64), ("b", 17)],
+            [("a", 120), ("b", 81)],
         )
         for source, batch in batches:
             self.assertEqual(batch.tokens_by_source, {source: batch.num_targets})
-        self.assertEqual(batches[0][1].packing.sample_offsets.tolist(), [0, 40, 80])
+        self.assertEqual(
+            batches[0][1].packing.sample_offsets.tolist(), [0, 40, 80, 120]
+        )
+        self.assertEqual(batches[1][1].packing.sample_offsets.tolist(), [0, 64, 81])
         targets = torch.cat([b.target_ids for _, b in batches])
         self.assertEqual(
             targets.tolist(),
@@ -356,7 +426,7 @@ class TrainingDataTest(unittest.TestCase):
             )
 
         self.assertIsInstance(data.validation_loader, DataLoader)
-        self.assertEqual(data.validation_loader.batch_size, 2)
+        self.assertIsNone(data.validation_loader.batch_size)
         self.assertEqual(data.validation_loader.num_workers, 1)
         self.assertEqual(data.validation_loader.prefetch_factor, 2)
         self.assertEqual(reference.validation_loader.num_workers, 0)
@@ -367,7 +437,7 @@ class TrainingDataTest(unittest.TestCase):
             actual = list(data.training_batches())
             self.assertEqual(loader.call_args.kwargs["num_workers"], 1)
             self.assertEqual(loader.call_args.kwargs["prefetch_factor"], 2)
-            self.assertEqual(loader.call_args.kwargs["batch_size"], 2)
+            self.assertIsNone(loader.call_args.kwargs["batch_size"])
         self.assertEqual(len(actual), 4)
         for batch, expected in zip(actual, reference.training_batches(), strict=True):
             self.assertIsInstance(batch, DenoisingBatch)

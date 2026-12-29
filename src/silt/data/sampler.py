@@ -1,9 +1,9 @@
-"""Address document and source draws by position, independently of read sizes."""
+"""Sample document indices by draw position and source token counts by batch index."""
 
 from collections import Counter
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from itertools import count, repeat
+from itertools import repeat
 
 import numpy as np
 import torch
@@ -99,38 +99,30 @@ class ShuffledSampler(Sampler[int]):
         return torch.from_numpy(indices)
 
 
-class WeightedSampler(Sampler[int]):
-    """Draw with replacement. An optional limit bounds each pass over the sampler."""
+class TokenBudgetSampler:
+    """Allocate one batch of targets across sources with a multinomial draw."""
 
     def __init__(
-        self, weights: Sequence[float], *, seed: int, num_samples: int | None = None
+        self, token_mixture: Mapping[str, float], *, tokens_per_batch: int, seed: int
     ) -> None:
-        """Prepare the cumulative distribution once for this stream."""
-        values = np.asarray(weights, dtype=np.float64)
-        if not len(values) or not np.isfinite(values).all() or (values <= 0).any():
-            raise ValueError("Weights must be positive and finite")
-        if num_samples is not None and num_samples < 0:
-            raise ValueError("num_samples must be nonnegative")
-        self.num_samples = num_samples
+        """Normalize relative weights in a stable source order."""
+        self.sources = tuple(sorted(token_mixture))
+        weights = np.array(
+            [token_mixture[name] for name in self.sources], dtype=np.float64
+        )
+        if not self.sources or not np.isfinite(weights).all() or (weights <= 0).any():
+            raise ValueError("Source weights must be positive and finite")
+        if tokens_per_batch <= 0:
+            raise ValueError("tokens_per_batch must be positive")
+        weights /= weights.max()
+        self.probabilities = weights / weights.sum()
+        self.tokens_per_batch = tokens_per_batch
         self.seed = seed
-        cumulative = (values / values.max()).cumsum()
-        self.cdf = cumulative / cumulative[-1]
 
-    def sample(self, start: int, count: int) -> torch.Tensor:
-        """Use one float64 uniform per PCG64 step, so splitting reads never changes draws."""
-        if start < 0 or count < 0:
-            raise ValueError("start and count must be nonnegative")
-        rng = np.random.Generator(np.random.PCG64(self.seed).advance(start))
-        uniforms = rng.random(count)
-        return torch.from_numpy(self.cdf.searchsorted(uniforms, side="right"))
-
-    def __iter__(self) -> Iterator[int]:
-        """Amortize lookups without materializing the full run's source order."""
-        buffer_size = 1024
-        for start in count(step=buffer_size):
-            size = buffer_size
-            if self.num_samples is not None:
-                if start >= self.num_samples:
-                    return
-                size = min(size, self.num_samples - start)
-            yield from self.sample(start, size).tolist()
+    def sample(self, batch_index: int) -> dict[str, int]:
+        """Reproduce any zero-based batch budget without drawing earlier batches."""
+        if batch_index < 0:
+            raise ValueError("batch_index must be nonnegative")
+        rng = np.random.default_rng([self.seed, batch_index])
+        counts = rng.multinomial(n=self.tokens_per_batch, pvals=self.probabilities)
+        return dict(zip(self.sources, counts.tolist(), strict=True))

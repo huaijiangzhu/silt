@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from torch.nn import functional as F
 
 from silt.config import AutoregressiveConfig, MixedBlockDiffusionConfig, TrainingConfig
-from silt.data import SourceGroup, pack_documents, tokenize_documents
+from silt.data import SampleReader, tokenize_documents
 from silt.data.diffusion import build_denoising_batch
 from silt.data.diffusion.blocks import pack_mixed_blocks, sample_block_sizes
 from silt.diffusion import denoising_loss
@@ -81,13 +81,11 @@ class MixedBlocksTest(unittest.TestCase):
         settings = config()
         tokenizer = UnicodeBPE(list("abc"), [])
         text = "abc" * 10
-        groups = pack_documents(
+        reader = SampleReader(
             tokenize_documents([text], tokenizer),
-            context_length=settings.context_length,
             max_targets_per_sample=settings.max_targets_per_sample,
-            split_to_fit=False,
         )
-        samples = [sample for group in groups for sample in group]
+        samples = reader.read_samples(31, split_to_fit=True)
         self.assertEqual([len(sample) for sample in samples], [16, 16, 2])
         batch = make_test_batch(samples)
         self.assertEqual(batch.target_ids.tolist(), tokenizer.encode(text)[1:])
@@ -180,7 +178,8 @@ class MixedBlocksTest(unittest.TestCase):
             return_value=torch.tensor([1, 1]),
         ):
             prepared = build_denoising_batch(
-                [SourceGroup(0, "test", samples)],
+                batch,
+                batch_index=0,
                 mask_id=model.mask_id,
                 seed=0,
                 block_sizes=model.config.training_block_sizes,
@@ -210,7 +209,8 @@ class MixedBlocksTest(unittest.TestCase):
             ) as draw,
         ):
             prepared = build_denoising_batch(
-                [SourceGroup(0, "test", samples)],
+                make_test_batch(samples),
+                batch_index=0,
                 mask_id=model.mask_id,
                 seed=0,
                 block_sizes=model.config.training_block_sizes,
@@ -240,7 +240,8 @@ class MixedBlocksTest(unittest.TestCase):
             torch.autocast("cuda", dtype=torch.bfloat16),
         ):
             prepared = build_denoising_batch(
-                [SourceGroup(0, "test", samples)],
+                make_test_batch(samples),
+                batch_index=0,
                 mask_id=model.mask_id,
                 seed=0,
                 block_sizes=model.config.training_block_sizes,

@@ -5,15 +5,6 @@ from dataclasses import dataclass, field
 import torch
 
 
-@dataclass(frozen=True)
-class SourceGroup:
-    """Samples from one source, numbered in the combined stream before prefetch."""
-
-    index: int
-    source: str
-    samples: list[torch.Tensor]
-
-
 def cumulative_offsets(lengths: torch.Tensor) -> torch.Tensor:
     """Return the start of each segment followed by the total length."""
     return torch.cat((lengths.new_zeros(1), lengths.cumsum(0)))

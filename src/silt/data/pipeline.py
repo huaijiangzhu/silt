@@ -1,9 +1,8 @@
 """Choose sampling, packing and noise policies for one training run."""
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property, partial
-from itertools import chain
 from pathlib import Path
 
 import torch
@@ -15,21 +14,56 @@ from silt.config import (
     TrainingConfig,
 )
 from silt.data import ModelBatch
-from silt.data.collator import (
-    build_next_token_batch,
-    build_next_token_batches_by_source,
-)
-from silt.data.dataset import PackedDataset
+from silt.data.collator import build_next_token_batch
+from silt.data.dataset import PackedDataset, SampleReader
 from silt.data.diffusion import build_denoising_batch
-from silt.data.packing import PackedBatch, SourceGroup
+from silt.data.packing import PackedBatch
 from silt.data.sampler import (
     ShuffledSampler,
-    WeightedSampler,
+    TokenBudgetSampler,
     derive_source_seed,
     downsample_duplicates,
 )
 from silt.data.splits import DocumentSplits, load_document_splits
 from silt.tokenizers import Tokenizer, load_tokenizer
+
+
+def read_training_batches(
+    readers: Mapping[str, SampleReader], *, config: TrainingConfig, mask_id: int
+) -> Iterator[ModelBatch]:
+    """Allocate the full target budget before fetching any samples or applying noise."""
+    sampler = TokenBudgetSampler(
+        {name: config.token_mixture.get(name, 1.0) for name in readers},
+        tokens_per_batch=config.tokens_per_batch,
+        seed=config.seeds.source_selection,
+    )
+    for batch_index in range(config.training_steps):
+        token_budget_by_source = sampler.sample(batch_index)
+        samples_by_source = {
+            name: readers[name].read_samples(budget, split_to_fit=True)
+            for name, budget in token_budget_by_source.items()
+            if budget
+        }
+        batch = build_next_token_batch(samples_by_source)
+        if isinstance(config.model, MixedBlockDiffusionConfig):
+            yield build_denoising_batch(
+                batch,
+                batch_index=batch_index,
+                mask_id=mask_id,
+                block_sizes=config.model.training_block_sizes,
+                seed=config.seeds.diffusion_noise,
+            )
+        else:
+            yield batch
+
+
+def read_validation_batches(
+    readers: Mapping[str, SampleReader], *, tokens_per_batch: int
+) -> Iterator[PackedBatch]:
+    """Score each source in order without cutting samples at batch boundaries."""
+    for name, reader in readers.items():
+        while samples := reader.read_samples(tokens_per_batch, split_to_fit=False):
+            yield build_next_token_batch({name: samples})
 
 
 @dataclass(frozen=True)
@@ -50,13 +84,12 @@ class TrainingData:
         }
 
     @cached_property
-    def training_dataset(self) -> PackedDataset:
+    def training_dataset(self) -> PackedDataset[ModelBatch]:
         """Prepare each source's static sampling policy once per snapshot."""
         config = self.config
-        model = config.model
         sources = {}
         selection = config.document_selection
-        for name, texts in sorted(self.splits.training.items()):
+        for name, texts in self.splits.training.items():
             policy = selection.by_source.get(name, selection.default)
             seed = derive_source_seed(config.seeds.document_order, name)
             select_indices = None
@@ -66,70 +99,47 @@ class TrainingData:
 
         return PackedDataset(
             sources=sources,
-            source_sampler=WeightedSampler(
-                [config.token_mixture.get(name, 1.0) for name in sources],
-                seed=config.seeds.source_selection,
-                num_samples=config.training_steps * self.groups_per_batch,
-            ),
             tokenizer=self.tokenizer,
-            context_length=model.context_length,
-            max_targets_per_sample=model.max_targets_per_sample,
-            split_to_fit=True,
+            max_targets_per_sample=config.model.max_targets_per_sample,
+            read_batches=partial(
+                read_training_batches, config=config, mask_id=self.tokenizer.vocab_size
+            ),
         )
 
     def training_batches(self) -> Iterator[ModelBatch]:
         """Create an independent iterator with position-based selection and noise."""
-        model = self.config.model
-        collate: Callable[[list[SourceGroup]], ModelBatch] = build_next_token_batch
-        if isinstance(model, MixedBlockDiffusionConfig):
-            collate = partial(
-                build_denoising_batch,
-                mask_id=self.tokenizer.vocab_size,
-                block_sizes=model.training_block_sizes,
-                seed=self.config.seeds.diffusion_noise,
-            )
-        return iter(self.create_dataloader(self.training_dataset, collate))
+        return iter(self.create_dataloader(self.training_dataset))
 
     def validation_batches(self) -> Iterator[tuple[str, PackedBatch]]:
         """Score each source separately, including the final partial batch."""
-        return chain.from_iterable(self.validation_loader)
+        for batch in self.validation_loader:
+            (source,) = batch.tokens_by_source
+            yield source, batch
 
     @cached_property
-    def validation_loader(self) -> DataLoader[list[tuple[str, PackedBatch]]]:
+    def validation_loader(self) -> DataLoader[PackedBatch]:
         """Reuse the worker across evaluations. Both objectives score clean targets."""
-        context_length = self.config.model.context_length
         dataset = PackedDataset(
             sources={
                 name: (texts, range(len(texts)))
                 for name, texts in self.splits.validation.items()
             },
             tokenizer=self.tokenizer,
-            context_length=context_length,
-            max_targets_per_sample=context_length,
-            split_to_fit=False,
+            max_targets_per_sample=self.config.model.context_length,
+            read_batches=partial(
+                read_validation_batches, tokens_per_batch=self.config.tokens_per_batch
+            ),
         )
-        return self.create_dataloader(
-            dataset, build_next_token_batches_by_source, persistent=True
-        )
-
-    @property
-    def groups_per_batch(self) -> int:
-        """Each full group supplies one context of targets."""
-        return self.config.tokens_per_batch // self.config.model.context_length
+        return self.create_dataloader(dataset, persistent=True)
 
     def create_dataloader[T](
-        self,
-        dataset: PackedDataset,
-        collate_fn: Callable[[list[SourceGroup]], T],
-        *,
-        persistent: bool = False,
+        self, dataset: PackedDataset[T], *, persistent: bool = False
     ) -> DataLoader[T]:
-        """Give one worker the ordered stream without advancing the model RNG."""
+        """Prefetch complete token-budgeted batches without advancing the model RNG."""
         depth = self.config.prefetch_depth
         return DataLoader(
             dataset,
-            batch_size=self.groups_per_batch,
-            collate_fn=collate_fn,
+            batch_size=None,
             num_workers=int(depth > 0),
             prefetch_factor=depth or None,
             multiprocessing_context="spawn" if depth else None,

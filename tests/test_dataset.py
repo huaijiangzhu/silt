@@ -10,7 +10,7 @@ import pyarrow as pa
 import torch
 
 from silt.config import RandomSplitConfig
-from silt.data import pack_documents, tokenize_documents
+from silt.data import SampleReader, tokenize_documents
 from silt.data.documents import load_documents
 from silt.data.splits import split_documents
 from silt.tokenizers import SpecialToken, UnicodeBPE
@@ -34,23 +34,13 @@ class DocumentPackingTest(unittest.TestCase):
             torch.testing.assert_close(second, third)
             self.assertEqual(encode.call_args_list, [call("abcd")] * 3)
         self.assertEqual(second.tolist(), tokenizer.encode("abcd"))
-        groups = pack_documents(
-            tokenize_documents(texts, tokenizer),
-            context_length=3,
-            max_targets_per_sample=2,
-            split_to_fit=False,
+        reader = SampleReader(
+            tokenize_documents(texts, tokenizer), max_targets_per_sample=2
         )
-        samples = itertools.chain.from_iterable(groups)
+        samples = reader.read_samples(12, split_to_fit=True)
         self.assertEqual([len(s) - 1 for s in samples], [2, 2, 1, 2, 2, 2, 1])
         with self.assertRaises(ValueError):
-            next(
-                pack_documents(
-                    [],
-                    context_length=3,
-                    max_targets_per_sample=0,
-                    split_to_fit=False,
-                )
-            )
+            SampleReader([], max_targets_per_sample=0)
 
     def test_document_isolation(self) -> None:
         """Count every transition once without crossing document boundaries."""
@@ -84,14 +74,11 @@ class DocumentPackingTest(unittest.TestCase):
         actual = Counter()
         for split in (train, val):
             starts = Counter()
-            groups = pack_documents(
-                tokenize_documents(split, tokenizer),
-                max_targets_per_sample=2,
-                context_length=3,
-                split_to_fit=False,
+            reader = SampleReader(
+                tokenize_documents(split, tokenizer), max_targets_per_sample=2
             )
-            for group in groups:
-                batch = make_test_batch(group)
+            while samples := reader.read_samples(3, split_to_fit=False):
+                batch = make_test_batch(samples)
                 self.assertLessEqual(
                     batch.packing.sample_offsets.diff().max().item(), 2
                 )

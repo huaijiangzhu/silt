@@ -102,8 +102,8 @@ class ConfigTest(unittest.TestCase):
         config = TrainingConfig.model_validate(preset)
         self.assertEqual(config.model.max_targets_per_sample, context - 1)
 
-    def test_batch_size_tracks_model_context(self) -> None:
-        """Both objectives use the model context even when BOS takes one slot."""
+    def test_batch_budget_is_independent_of_context(self) -> None:
+        """Allow any positive integer target budget for either objective."""
         preset = json.loads(TINY_CONFIG_PATH.read_text())
         preset["model"]["context_length"] = 32
         for objective in (
@@ -116,11 +116,13 @@ class ConfigTest(unittest.TestCase):
         ):
             preset["model"].update(objective)
             with self.subTest(objective=objective["type"]):
-                TrainingConfig.model_validate({**preset, "tokens_per_batch": 96})
-                for budget in (31, 33, 95):
-                    with self.assertRaisesRegex(
-                        ValidationError, "model.context_length"
-                    ):
+                for budget in (1, 31, 33, 95, 96):
+                    config = TrainingConfig.model_validate(
+                        {**preset, "tokens_per_batch": budget}
+                    )
+                    self.assertEqual(config.tokens_per_batch, budget)
+                for budget in (0, -1, 1.5, True):
+                    with self.assertRaisesRegex(ValidationError, "tokens_per_batch"):
                         TrainingConfig.model_validate(
                             {**preset, "tokens_per_batch": budget}
                         )

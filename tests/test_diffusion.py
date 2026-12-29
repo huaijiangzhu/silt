@@ -16,7 +16,6 @@ import torch
 
 from silt.checkpoint import load_checkpoint, save_checkpoint
 from silt.config import MixedBlockDiffusionConfig
-from silt.data import SourceGroup
 from silt.data.diffusion import build_denoising_batch
 from silt.diffusion import denoising_loss
 from silt.generate import sample
@@ -80,7 +79,8 @@ class DiffusionTest(unittest.TestCase):
             torch.autocast("cuda", dtype=torch.bfloat16),
         ):
             prepared = build_denoising_batch(
-                [SourceGroup(0, "test", samples)],
+                make_test_batch(samples),
+                batch_index=0,
                 mask_id=model.mask_id,
                 seed=0,
                 block_sizes=(model.config.tokens_per_block,),

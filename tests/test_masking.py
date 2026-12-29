@@ -7,7 +7,7 @@ from unittest.mock import patch
 import torch
 
 from silt.config import MixedBlockDiffusionConfig
-from silt.data import SourceGroup
+from silt.data import build_next_token_batch
 from silt.data.diffusion.masking import (
     DenoisingBatch,
     build_denoising_batch,
@@ -34,13 +34,14 @@ class MaskingTest(unittest.TestCase):
             torch.testing.assert_close(mask, torch.rand(8, generator=expected) < times)
             torch.testing.assert_close(weights, 1 / times)
 
-    def test_noise_depends_on_group_position(self) -> None:
+    def test_noise_depends_on_batch_index(self) -> None:
         """Replay any batch without consuming the masks of earlier batches."""
         samples = [torch.tensor([1, 260, 261, 262, 2])] * 40
 
         def draw(index: int) -> DenoisingBatch:
             return build_denoising_batch(
-                [SourceGroup(index, "test", samples)],
+                make_test_batch(samples),
+                batch_index=index,
                 mask_id=264,
                 block_sizes=(1, 4, 8),
                 seed=45,
@@ -64,10 +65,12 @@ class MaskingTest(unittest.TestCase):
         )
         bos, eos = SpecialToken.BOS, SpecialToken.EOS
         mask_id = 264
-        groups = [
-            SourceGroup(0, "a", [torch.tensor([bos, 8, eos])]),
-            SourceGroup(1, "b", [torch.tensor([bos, 10, 11, 12, 13, eos])]),
-        ]
+        batch = build_next_token_batch(
+            {
+                "a": [torch.tensor([bos, 8, eos])],
+                "b": [torch.tensor([bos, 10, 11, 12, 13, eos])],
+            }
+        )
         # Seed zero gives draws [0.496, 0.768, 0.088] for the
         # first diffusion block. Only the second token remains visible.
         with (
@@ -81,7 +84,8 @@ class MaskingTest(unittest.TestCase):
             ),
         ):
             prepared = build_denoising_batch(
-                groups,
+                batch,
+                batch_index=0,
                 mask_id=mask_id,
                 seed=0,
                 block_sizes=config.training_block_sizes,

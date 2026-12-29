@@ -1,21 +1,13 @@
 """Verify positional reads, source mixing and document selection independently."""
 
 import unittest
-from collections import Counter
 from itertools import islice
 
 import numpy as np
 import torch
-from torch.utils.data import DataLoader
 
-from silt.data import (
-    PackedDataset,
-    ShuffledSampler,
-    WeightedSampler,
-    build_next_token_batch,
-)
-from silt.data.sampler import derive_source_seed, downsample_duplicates
-from silt.tokenizers import UnicodeBPE
+from silt.data import ShuffledSampler, TokenBudgetSampler
+from silt.data.sampler import downsample_duplicates
 
 
 class SamplingTest(unittest.TestCase):
@@ -29,12 +21,11 @@ class SamplingTest(unittest.TestCase):
         for sampler in (
             ShuffledSampler(13, seed=42),
             ShuffledSampler(len(texts), seed=42, select_indices=selection),
-            WeightedSampler([1, 2, 3, 4], seed=42),
         ):
             with self.subTest(sampler=sampler):
                 stream = iter(sampler)
                 head = list(islice(stream, 23))
-                # Read across a permutation or buffer boundary, out of order.
+                # Read across a permutation boundary, out of order.
                 tail = sampler.sample(start=1019, count=107)
                 prefix = sampler.sample(start=0, count=1019)
                 complete = sampler.sample(start=0, count=1126)
@@ -51,11 +42,11 @@ class SamplingTest(unittest.TestCase):
         torch.testing.assert_close(torch.get_rng_state(), state)
 
     def test_large_positions(self) -> None:
-        """Unfiltered and categorical reads jump directly to a distant offset."""
+        """Unfiltered document draws jump directly to a distant offset."""
         start = 2**40 + 13
-        for sampler in (ShuffledSampler(37, seed=42), WeightedSampler([2, 3], seed=15)):
-            actual = sampler.sample(start, 103)
-            torch.testing.assert_close(actual[11:], sampler.sample(start + 11, 92))
+        sampler = ShuffledSampler(37, seed=42)
+        actual = sampler.sample(start, 103)
+        torch.testing.assert_close(actual[11:], sampler.sample(start + 11, 92))
 
     def test_selection_plugin(self) -> None:
         """A selector can supply a fixed array without exposing it to in-place shuffles."""
@@ -107,53 +98,47 @@ class SamplingTest(unittest.TestCase):
         self.assertEqual(len(selected), 1)
         self.assertIn(selected[0], (0, 1))
 
-    def test_invalid_source_weights(self) -> None:
-        """Reject distributions that cannot produce a valid stream."""
-        for weights in ([], [0], [-1, 1], [float("nan")], [float("inf")]):
-            with self.subTest(weights=weights), self.assertRaises(ValueError):
-                WeightedSampler(weights, seed=12)
 
-    def test_weighted_sample_limit(self) -> None:
-        """Each finite pass replays exactly the requested prefix, including its tail."""
-        order = WeightedSampler([3, 7], seed=12)
-        for size in (0, 1, 1024, 1027):
-            with self.subTest(size=size):
-                limited = WeightedSampler([3, 7], seed=12, num_samples=size)
-                expected = order.sample(start=0, count=size).tolist()
-                self.assertEqual(list(limited), expected)
-                self.assertEqual(list(limited), expected)
-        with self.assertRaises(ValueError):
-            WeightedSampler([1], seed=12, num_samples=-1)
+class TokenBudgetSamplerTest(unittest.TestCase):
+    """Verify one independent multinomial draw per batch."""
 
-    def test_target_ratios(self) -> None:
-        """Mix short and long sources by target count even across document cuts."""
-        tokenizer = UnicodeBPE(["x", "y"], [])
-        short_id = tokenizer.encode("x")[1]
-        dataset = PackedDataset(
-            sources={
-                name: (
-                    texts,
-                    ShuffledSampler(len(texts), seed=derive_source_seed(46, name)),
-                )
-                for name, texts in {"short": ["x"], "long": ["y" * 112]}.items()
-            },
-            tokenizer=tokenizer,
-            context_length=16,
-            max_targets_per_sample=15,
-            split_to_fit=True,
-            source_sampler=WeightedSampler([0.3, 0.7], seed=43, num_samples=512 * 8),
+    def test_random_access(self) -> None:
+        """Drawing out of order, even at large offsets, reproduces NumPy's draw."""
+        sampler = TokenBudgetSampler({"b": 7, "a": 3}, tokens_per_batch=2051, seed=43)
+        other = TokenBudgetSampler({"a": 0.3, "b": 0.7}, tokens_per_batch=2051, seed=43)
+        state = torch.get_rng_state()
+        for index in (2**40 + 13, 0, 10, 1, 0, 2**40 + 13):
+            expected = np.random.default_rng([43, index]).multinomial(2051, [0.3, 0.7])
+            budget = sampler.sample(index)
+            self.assertEqual(list(budget), ["a", "b"])
+            self.assertEqual(list(budget.values()), expected.tolist())
+            self.assertEqual(budget, other.sample(index))
+            self.assertEqual(sum(budget.values()), 2051)
+        torch.testing.assert_close(torch.get_rng_state(), state)
+        changed = TokenBudgetSampler({"a": 3, "b": 7}, tokens_per_batch=2051, seed=20)
+        self.assertNotEqual(sampler.sample(0), changed.sample(0))
+
+    def test_small_budgets(self) -> None:
+        """More sources than targets necessarily gives some sources zero tokens."""
+        sampler = TokenBudgetSampler(
+            {"a": 1, "b": 1, "c": 1}, tokens_per_batch=1, seed=3
         )
-        loader = DataLoader(dataset, batch_size=8, collate_fn=build_next_token_batch)
-        counts = Counter()
-        mixed = False
-        for batch in loader:
-            self.assertEqual(batch.num_targets, 128)
-            self.assertEqual(
-                batch.tokens_by_source.get("short", 0),
-                2 * (batch.target_ids == short_id).sum().item(),
-            )
-            self.assertEqual(sum(batch.tokens_by_source.values()), 128)
-            counts.update(batch.tokens_by_source)
-            mixed |= len(batch.tokens_by_source) == 2
-        self.assertTrue(mixed)
-        self.assertAlmostEqual(counts["short"] / counts.total(), 0.3, delta=0.025)
+        self.assertEqual(sorted(sampler.sample(0).values()), [0, 0, 1])
+        single = TokenBudgetSampler({"a": 8}, tokens_per_batch=17, seed=3)
+        self.assertEqual(single.sample(97), {"a": 17})
+
+    def test_invalid_budgets(self) -> None:
+        """Reject invalid mixtures, batch sizes and positions."""
+        for weights in (
+            {},
+            {"a": 0},
+            {"b": -1},
+            {"a": float("nan")},
+            {"a": float("inf")},
+        ):
+            with self.subTest(weights=weights), self.assertRaises(ValueError):
+                TokenBudgetSampler(weights, tokens_per_batch=128, seed=12)
+        with self.assertRaises(ValueError):
+            TokenBudgetSampler({"a": 1}, tokens_per_batch=0, seed=12)
+        with self.assertRaises(ValueError):
+            TokenBudgetSampler({"a": 1}, tokens_per_batch=128, seed=12).sample(-1)
