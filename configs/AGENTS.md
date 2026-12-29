@@ -5,7 +5,8 @@ Keep training hyperparameters in JSON. Validate new presets with
 allowlist ignores new presets by default.
 
 `configs/tokenizer.json` is the standalone `TokenizerTrainingConfig` preset.
-It defines Unicode BPE settings and a split policy. Model presets reference
+It defines Unicode BPE settings and a split policy. Each source contributes
+equally to BPE fitting, independently of `token_mixture`. Model presets reference
 a fitted tokenizer directory via `tokenizer`. Resolve relative directories
 from the working directory.
 

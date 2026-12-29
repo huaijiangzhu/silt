@@ -24,22 +24,23 @@ def train_tokenizer(
     splits, version = load_document_splits(
         data, source=source, version=version, config=config.split
     )
-    texts = [text for group in splits.training.values() for text in group]
-    tokenizer = fit_tokenizer(config.tokenizer, texts)
+    tokenizer = fit_tokenizer(config.tokenizer, splits.training)
+    counts = {name: len(group) for name, group in splits.training.items()}
     metadata = {
         "data": str(data),
         "version": version,
         "source": source,
-        "training_documents": {
-            name: len(group) for name, group in splits.training.items()
-        },
+        "training_documents": counts,
+        "source_weights": {name: 1 / len(counts) for name in counts},
         "vocab_size": tokenizer.vocab_size,
     }
     out.mkdir(parents=True, exist_ok=False)
     (out / "config.json").write_text(config.model_dump_json(indent=2), encoding="utf-8")
     (out / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     save_tokenizer(tokenizer, out / "tokenizer.json")
-    print(f"Saved {tokenizer.vocab_size} tokens from {len(texts)} documents to {out}")
+    print(
+        f"Saved {tokenizer.vocab_size} tokens from {sum(counts.values())} documents to {out}"
+    )
 
 
 def main() -> None:
@@ -48,7 +49,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--data", default="datasets/documents.lance")
     parser.add_argument("--version", type=int)
-    parser.add_argument("--source", nargs="+", default=["weibo"])
+    parser.add_argument(
+        "--source",
+        nargs="+",
+        default=["all"],
+        help="Give each selected source equal weight (default: all sources)",
+    )
     parser.add_argument("--config", type=Path, default=Path("configs/tokenizer.json"))
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()

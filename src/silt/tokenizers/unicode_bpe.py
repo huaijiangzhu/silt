@@ -1,9 +1,11 @@
 """Learn BPE merges within runs of Han, Latin, decimal digits and punctuation."""
 
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from fractions import Fraction
 from heapq import heapify, heappop, heappush
 from itertools import pairwise
+from math import lcm
 from typing import Self
 
 import regex
@@ -85,39 +87,80 @@ def _merge(word: Word, pair: Pair, token: int) -> Word:
     return tuple(result)
 
 
-def _learn_merges(words: Counter[Word], start: int, limit: int) -> list[Pair]:
-    """Recount only runs containing the winning pair, breaking ties by token ID."""
-    runs = list(words)
-    weights = list(words.values())
+def _count_graphemes(
+    texts_by_source: Mapping[str, Sequence[str]],
+) -> tuple[Counter[str], dict[str, int]]:
+    """Weight each occurrence by the inverse grapheme count of its source."""
+    by_source = {
+        name: Counter(g for text in texts for g in GRAPHEME.findall(text))
+        for name, texts in texts_by_source.items()
+    }
+    totals = {name: counts.total() for name, counts in by_source.items()}
+    if not totals or not all(totals.values()):
+        raise ValueError("Each training source needs at least one grapheme")
+
+    # A common denominator keeps exact ties stable through BPE's repeated updates.
+    denominator = lcm(*totals.values())
+    weights = {name: denominator // total for name, total in totals.items()}
+    weighted: Counter[str] = Counter()
+    for name, counts in by_source.items():
+        for grapheme, count in counts.items():
+            weighted[grapheme] += count * weights[name]
+    return weighted, weights
+
+
+def _learn_merges(
+    texts_by_source: Mapping[str, Sequence[str]],
+    weights: Mapping[str, int],
+    alphabet: dict[str, int],
+    limit: int,
+) -> list[Pair]:
+    """Rank pairs by weighted frequency, requiring two real occurrences."""
+    start = ALPHABET_START + len(alphabet)
+    runs: list[Word] = []
+    frequencies: list[int] = []
+    scores: list[int] = []
+    for name, texts in texts_by_source.items():
+        words = Counter(run for text in texts for run in _training_runs(text, alphabet))
+        for run, frequency in words.items():
+            runs.append(run)
+            frequencies.append(frequency)
+            scores.append(frequency * weights[name])
+        del words
+
     counts: Counter[Pair] = Counter()
+    pair_scores: Counter[Pair] = Counter()
     locations: dict[Pair, set[int]] = defaultdict(set)
     for i, run in enumerate(runs):
         for pair in pairwise(run):
-            counts[pair] += weights[i]
+            counts[pair] += frequencies[i]
+            pair_scores[pair] += scores[i]
             locations[pair].add(i)
-    queue = [(-n, pair) for pair, n in counts.items() if n >= 2]
+    queue = [(-pair_scores[pair], pair) for pair, n in counts.items() if n >= 2]
     heapify(queue)
     merges = []
     while queue and start + len(merges) < limit:
-        negative_count, winner = heappop(queue)
-        if counts[winner] != -negative_count:
+        negative_score, winner = heappop(queue)
+        if counts[winner] < 2 or pair_scores[winner] != -negative_score:
             continue  # A previous merge invalidated this heap entry.
         token = start + len(merges)
         merges.append(winner)
         changed = set()
         for i in list(locations[winner]):
             for pair in pairwise(runs[i]):
-                counts[pair] -= weights[i]
+                counts[pair] -= frequencies[i]
+                pair_scores[pair] -= scores[i]
                 locations[pair].discard(i)
                 changed.add(pair)
             runs[i] = _merge(runs[i], winner, token)
             for pair in pairwise(runs[i]):
-                counts[pair] += weights[i]
+                counts[pair] += frequencies[i]
+                pair_scores[pair] += scores[i]
                 locations[pair].add(i)
                 changed.add(pair)
         for pair in changed:
             if counts[pair] >= 2:
-                heappush(queue, (-counts[pair], pair))
+                heappush(queue, (-pair_scores[pair], pair))
     return merges
 
 
@@ -138,15 +181,15 @@ class UnicodeBPE:
     @classmethod
     def fit(
         cls,
-        texts: Sequence[str],
+        texts_by_source: Mapping[str, Sequence[str]],
         *,
         vocab_size: int,
         character_coverage: float,
         preserve_emoji: bool = False,
     ) -> Self:
         """Fit on training texts only, reserving all byte IDs before merges."""
-        counts = Counter(g for text in texts for g in GRAPHEME.findall(text))
-        target = counts.total() * character_coverage
+        counts, weights = _count_graphemes(texts_by_source)
+        target = counts.total() * Fraction(str(character_coverage))
         covered = 0
         alphabet = []
         for unit in sorted(counts, key=lambda g: (-counts[g], g)):
@@ -159,8 +202,8 @@ class UnicodeBPE:
         if start > vocab_size:
             raise ValueError(f"Training alphabet requires vocab_size >= {start}")
         ids = {g: i for i, g in enumerate(alphabet, ALPHABET_START)}
-        words = Counter(run for text in texts for run in _training_runs(text, ids))
-        return cls(alphabet, _learn_merges(words, start, vocab_size))
+        merges = _learn_merges(texts_by_source, weights, ids, vocab_size)
+        return cls(alphabet, merges)
 
     @property
     def vocab_size(self) -> int:

@@ -35,7 +35,8 @@ uv run --locked silt-train --source essay --out runs/silt-001
 uv run --locked silt-generate runs/silt-001 --count 5
 ```
 
-Train the [tokenizer](configs/tokenizer.json) once. Both model presets load
+Train the [tokenizer](configs/tokenizer.json) once. Omit `--source` on
+`silt-train-tokenizer` to give all sources equal weight. Both model presets load
 `tokenizers/silt-v1` from the working directory. To reuse another vocabulary,
 set `tokenizer` in your model preset to the directory containing `tokenizer.json`.
 

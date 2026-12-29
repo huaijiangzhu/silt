@@ -54,7 +54,7 @@ class TrainTokenizerTest(unittest.TestCase):
                 config.model_dump(mode="json"),
             )
             tokenizer = load_tokenizer(out / "tokenizer.json")
-            expected = fit_tokenizer(config.tokenizer, ["你好", "你好"])
+            expected = fit_tokenizer(config.tokenizer, {"chat": ["你好", "你好"]})
             self.assertEqual(tokenizer.state_dict(), expected.state_dict())
             metadata = json.loads((out / "metadata.json").read_bytes())
             self.assertEqual(metadata["version"], 1)
@@ -68,6 +68,37 @@ class TrainTokenizerTest(unittest.TestCase):
             self.assertEqual(
                 load_tokenizer(out / "tokenizer.json").state_dict(),
                 expected.state_dict(),
+            )
+
+    def test_default_sources(self) -> None:
+        """Without a source flag, give every source with training data equal weight."""
+        with TemporaryDirectory() as tmp:
+            data, out = Path(tmp) / "data.lance", Path(tmp) / "vocab"
+            lance.write_dataset(
+                pa.table(
+                    {
+                        "source": ["large"] * 100 + ["small", "heldout"],
+                        "source_split": ["train"] * 101 + ["validation"],
+                        "text": ["z"] * 100 + ["a", "v"],
+                    }
+                ),
+                str(data),
+            )
+            argv = [
+                "silt-train-tokenizer",
+                "--data",
+                str(data),
+                "--out",
+                str(out),
+                "--config",
+                str(TOKENIZER_CONFIG_PATH),
+            ]
+            with patch("sys.argv", argv), patch("os.umask"):
+                main()
+            metadata = json.loads((out / "metadata.json").read_bytes())
+            self.assertEqual(metadata["source_weights"], {"large": 0.5, "small": 0.5})
+            self.assertEqual(
+                load_tokenizer(out / "tokenizer.json").alphabet, ["a", "z"]
             )
 
     def test_unassigned_rows(self) -> None:
