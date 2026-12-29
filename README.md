@@ -23,16 +23,21 @@ Set `source_split` to null for rows without a [published split](src/silt/data/AG
 The example uses a source named `essay`. Replace it with a source in your table.
 
 Run these commands from the project root with Python 3.12 and uv. Choose a
-new output directory each time. Training and validation require a CUDA GPU
-with BF16 and FlexAttention support. You can generate from a
-checkpoint on CPU.
+new directory for each tokenizer or model run. Tokenizer training and generation
+work on CPU. Model training and validation require a CUDA GPU with BF16 and
+FlexAttention support.
 
 ```sh
 uv sync --locked
 uv run --locked python -m unittest discover -s tests
+uv run --locked silt-train-tokenizer --source essay --out tokenizers/silt-v1
 uv run --locked silt-train --source essay --out runs/silt-001
 uv run --locked silt-generate runs/silt-001 --count 5
 ```
+
+Train the [tokenizer](configs/tokenizer.json) once. Both model presets load
+`tokenizers/silt-v1` from the working directory. To reuse another vocabulary,
+set `tokenizer` in your model preset to the directory containing `tokenizer.json`.
 
 The default sync includes local archiving dependencies. On a training-only host,
 add `--no-group archive` to both `uv sync` and `uv run`.
@@ -43,7 +48,7 @@ For [mixed block diffusion](configs/mixed_block_diffusion.json), pass
 `--config configs/mixed_block_diffusion.json`.
 
 Generation uses the best validation checkpoint by default. Add
-`--checkpoint last` to sample from the final training step. Keep run files
+`--checkpoint last` to sample from the final training step. Keep fitted tokenizers, run files
 and generated text private.
 
 ## Local archive

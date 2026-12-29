@@ -21,6 +21,7 @@ archive = [
 ]
 
 [project.scripts]
+silt-train-tokenizer = "silt.train_tokenizer:main"
 silt-train = "silt.train:main"
 silt-generate = "silt.generate:main"
 

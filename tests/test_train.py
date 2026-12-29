@@ -13,7 +13,7 @@ import pyarrow as pa
 from silt.generate import sample
 from silt.tokenizers import load_tokenizer
 from silt.train import train
-from tests import TINY_CONFIG_PATH, requires_cuda
+from tests import TINY_CONFIG_PATH, requires_cuda, train_test_tokenizer
 
 
 class TrainingTest(unittest.TestCase):
@@ -62,6 +62,7 @@ class TrainingTest(unittest.TestCase):
             preset["model"]["context_length"] = 21
             preset["tokens_per_batch"] = 84
             preset["model"]["tie_word_embeddings"] = False
+            preset["tokenizer"] = train_test_tokenizer(path)
             config_path = Path(tmp) / "untied.json"
             config_path.write_text(json.dumps(preset))
             args = argparse.Namespace(

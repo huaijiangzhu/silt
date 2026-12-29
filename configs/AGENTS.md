@@ -4,7 +4,12 @@ Keep training hyperparameters in JSON. Validate new presets with
 `TrainingConfig` and make a copy for local experiments. The repository
 allowlist ignores new presets by default.
 
-Keep one preset per training objective. Name the file after `model.type`.
+`configs/tokenizer.json` is the standalone `TokenizerTrainingConfig` preset.
+It defines Unicode BPE settings and a split policy. Model presets reference
+a fitted tokenizer directory via `tokenizer`. Resolve relative directories
+from the working directory.
+
+Keep one model preset per training objective. Name the file after `model.type`.
 The CLI defaults to `configs/autoregressive.json`. Both presets use four
 layers, four heads, width 128, a 256-token context and BF16 on CUDA.
 Each run targets 50 million tokens with 2,048 targets per training batch.

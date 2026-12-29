@@ -13,15 +13,15 @@ cross an interval and at the end. Training stops after the first complete
 batch that reaches or exceeds the threshold. The learning rate schedule stops
 at the threshold. Metrics record cumulative target counts in `tokens_seen`
 and `tokens_by_source` before corruption. The source counts sum to the total.
-Split documents before sampling. Fit BPE on the training split. New presets
-require explicit Unicode BPE settings.
+Split documents before sampling. Fit BPE separately with `silt-train-tokenizer`.
+Both model objectives require a fitted tokenizer directory.
 
 ## Run artifacts
 
 Use `--version` to pin the Lance snapshot. Each run writes the following files
 to a fresh output directory.
 
-- `config.json` holds the validated training preset, including tokenizer settings.
+- `config.json` holds the validated training preset, including the tokenizer path.
 - `metadata.json` records the runtime arguments, Lance version, document counts and parameter count.
 - `tokenizer.json` stores the fitted vocabulary and the ordered merges. Both checkpoints share this file.
 - `metrics.jsonl` records token counts, training throughput, loss, per-source validation loss and peak CUDA memory. Only AR runs report perplexity.

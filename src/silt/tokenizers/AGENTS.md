@@ -4,7 +4,24 @@ Fit BPE on training documents only. Preserve the original text through
 encode, decode and a save/load round trip. Test unseen graphemes, combining
 marks and multi-code-point emoji as well as ordinary text.
 
-The supplied JSON presets use this tokenizer setting.
+Run `silt-train-tokenizer --source essay --out tokenizers/silt-v1` to fit
+the [tokenizer preset](../../../configs/tokenizer.json). Select another preset
+with `--config`. Set `--data`, `--version` and `--source` as for model training.
+The output directory must be new. Keep it private. It contains the following files.
+
+- `tokenizer.json` contains the standalone vocabulary and ranked merges.
+- `config.json` stores the tokenizer settings and split policy.
+- `metadata.json` records the dataset path, snapshot, selected sources, per-source
+  training counts and actual vocabulary size.
+
+Each selected training row contributes once, including duplicate rows. The model
+mixture and frequency downsampling apply only to model training. To reproduce
+the same holdout, pin the same snapshot, source selection and split policy in
+both commands. When reusing a tokenizer across datasets or splits, check for
+overlap with the new evaluation texts. The model loader only reads `tokenizer.json`.
+Each model run saves its own copy for generation.
+
+The tokenizer section of the fitting preset sets the vocabulary budget.
 
 ```json
 {

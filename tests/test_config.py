@@ -124,13 +124,17 @@ class ConfigTest(unittest.TestCase):
                 model["tokens_per_block"] = invalid
                 TrainingConfig.model_validate(preset)
 
-    def test_require_bpe(self) -> None:
-        """Reject character training and missing tokenizer settings."""
+    def test_require_tokenizer_path(self) -> None:
+        """Require a directory path and reject inline training settings."""
         settings = json.loads(TINY_CONFIG_PATH.read_text())
         settings.pop("tokenizer")
         with self.assertRaises(ValidationError):
             TrainingConfig.model_validate(settings)
-        settings["tokenizer"] = {"type": "character"}
+        settings["tokenizer"] = {
+            "type": "unicode_bpe",
+            "vocab_size": 4096,
+            "character_coverage": 0.99,
+        }
         with self.assertRaises(ValidationError):
             TrainingConfig.model_validate(settings)
 

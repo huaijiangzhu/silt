@@ -1,10 +1,5 @@
 {
-  "tokenizer": {
-    "type": "unicode_bpe",
-    "vocab_size": 4096,
-    "character_coverage": 0.99,
-    "preserve_emoji": true
-  },
+  "tokenizer": "tokenizers/silt-v1",
   "model": {
     "type": "autoregressive",
     "n_layer": 4,
