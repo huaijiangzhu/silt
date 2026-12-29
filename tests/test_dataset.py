@@ -10,7 +10,7 @@ import pyarrow as pa
 import torch
 
 from silt.config import RandomSplitConfig
-from silt.data import DocumentDataset, pack_sequences
+from silt.data import DocumentDataset, PackedDataset
 from silt.data.documents import load_documents
 from silt.data.splits import split_documents
 from silt.tokenizers import SpecialToken, UnicodeBPE
@@ -33,19 +33,22 @@ class DocumentDatasetTest(unittest.TestCase):
             torch.testing.assert_close(documents[0], documents[2])
             self.assertEqual(encode.call_args_list, [call("abcd")] * 3)
         self.assertEqual(documents[0].tolist(), tokenizer.encode("abcd"))
-        groups = pack_sequences(
-            documents, context_length=3, max_targets_per_sample=2, split_to_fit=False
+        groups = PackedDataset(
+            "test",
+            documents,
+            context_length=3,
+            max_targets_per_sample=2,
+            split_to_fit=False,
         )
-        samples = itertools.chain.from_iterable(groups)
+        samples = itertools.chain.from_iterable(group for _, group in groups)
         self.assertEqual([len(s) - 1 for s in samples], [2, 2, 1, 2, 2, 2, 1])
         with self.assertRaises(ValueError):
-            next(
-                pack_sequences(
-                    documents,
-                    context_length=3,
-                    max_targets_per_sample=0,
-                    split_to_fit=False,
-                )
+            PackedDataset(
+                "test",
+                documents,
+                context_length=3,
+                max_targets_per_sample=0,
+                split_to_fit=False,
             )
 
     def test_document_isolation(self) -> None:
@@ -80,13 +83,14 @@ class DocumentDatasetTest(unittest.TestCase):
         actual = Counter()
         for split in (train, val):
             starts = Counter()
-            groups = pack_sequences(
+            groups = PackedDataset(
+                "weibo",
                 DocumentDataset(split, tokenizer),
                 max_targets_per_sample=2,
                 context_length=3,
                 split_to_fit=False,
             )
-            for group in groups:
+            for _, group in groups:
                 batch = make_test_batch(group)
                 self.assertLessEqual(
                     batch.packing.sample_offsets.diff().max().item(), 2

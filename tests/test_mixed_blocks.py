@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from torch.nn import functional as F
 
 from silt.config import AutoregressiveConfig, MixedBlockDiffusionConfig, TrainingConfig
-from silt.data import DocumentDataset, pack_sequences
+from silt.data import DocumentDataset, PackedDataset
 from silt.data.diffusion import build_denoising_batch
 from silt.data.diffusion.blocks import pack_mixed_blocks, sample_block_sizes
 from silt.diffusion import denoising_loss
@@ -81,13 +81,14 @@ class MixedBlocksTest(unittest.TestCase):
         settings = config()
         tokenizer = UnicodeBPE(list("abc"), [])
         text = "abc" * 10
-        groups = pack_sequences(
+        groups = PackedDataset(
+            "test",
             DocumentDataset([text], tokenizer),
             context_length=settings.context_length,
             max_targets_per_sample=settings.max_targets_per_sample,
             split_to_fit=False,
         )
-        samples = [sample for group in groups for sample in group]
+        samples = [sample for _, group in groups for sample in group]
         self.assertEqual([len(sample) for sample in samples], [16, 16, 2])
         batch = make_test_batch(samples)
         self.assertEqual(batch.target_ids.tolist(), tokenizer.encode(text)[1:])

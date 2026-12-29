@@ -2,21 +2,20 @@
 
 import unittest
 from collections import Counter
-from functools import partial
-from itertools import count, islice
+from itertools import islice
+from unittest.mock import patch
 
 import torch
 from torch.utils.data import DataLoader
 
 from silt.data import (
     DocumentDataset,
-    GroupStream,
+    MixtureDataset,
+    PackedDataset,
+    ShuffledDocumentSampler,
     build_next_token_batch,
-    mix_datasets,
-    pack_sequences,
-    sample_documents,
 )
-from silt.data.sampler import keep_probabilities, sample_mixture
+from silt.data.sampler import keep_probabilities
 from silt.tokenizers import UnicodeBPE
 
 
@@ -32,70 +31,81 @@ class SamplingTest(unittest.TestCase):
 
     def test_document_epochs(self) -> None:
         """Shuffle retained documents once per pass without losing long tails."""
-        documents = DocumentDataset(list("abcdefgh"), UnicodeBPE(list("abcdefgh"), []))
-
-        def draws(seed: int) -> list[int]:
-            """Read two complete source epochs."""
-            stream = sample_documents(
-                documents,
-                probabilities=torch.ones(8),
-                rng=torch.Generator().manual_seed(seed),
-            )
-            return [int(doc[1]) for doc in islice(stream, 16)]
-
-        ids = draws(42)
-        self.assertEqual(ids, draws(42))
-        self.assertNotEqual(ids[:8], ids[8:])
-        self.assertCountEqual(ids[:8], ids[8:])
-        self.assertEqual(len(set(ids)), 8)
-        tiny = sample_documents(
-            documents, probabilities=torch.full((8,), 1e-20), rng=torch.Generator()
+        sampler = ShuffledDocumentSampler(
+            list("abcdefgh"), frequency_exponent=0, seed=42
         )
-        self.assertEqual(len(next(tiny)), 3)
+        ids = list(islice(sampler, 16))
+        self.assertEqual(ids, list(islice(sampler, 16)))
+        self.assertNotEqual(ids[:8], ids[8:])
+        self.assertCountEqual(ids[:8], range(8))
+        self.assertCountEqual(ids[8:], range(8))
         with self.assertRaises(ValueError):
-            next(
-                sample_documents(
-                    documents, probabilities=torch.ones(7), rng=torch.Generator()
-                )
-            )
+            ShuffledDocumentSampler([], frequency_exponent=0, seed=42)
+
+    def test_empty_pass(self) -> None:
+        """Draw one document even if downsampling rejected every copy."""
+        sampler = ShuffledDocumentSampler(["x", "x"], frequency_exponent=1, seed=42)
+        with patch("torch.bernoulli", return_value=torch.zeros(2)):
+            self.assertIn(next(iter(sampler)), [0, 1])
 
     def test_only_advance_selected_source(self) -> None:
-        """Changing the mixture changes interleaving, preserving both streams."""
-        draws = mix_datasets(
-            {"a": count(), "b": count()},
-            weights={"a": 3, "b": 7},
-            rng=torch.Generator().manual_seed(12),
+        """Preserve order within each source and replay the same finite mixture."""
+        documents = [torch.tensor([1, index]) for index in range(100)]
+        sources = [
+            PackedDataset(
+                name,
+                documents,
+                context_length=1,
+                max_targets_per_sample=1,
+                split_to_fit=True,
+            )
+            for name in ("b", "a")
+        ]
+        dataset = MixtureDataset(
+            sources, weights={"a": 3, "b": 7}, seed=12, num_groups=100
         )
         counts = Counter()
-        for name, offset in islice(draws, 100):
-            self.assertEqual(offset, counts[name])
+        order = []
+        for name, samples in dataset:
+            self.assertEqual(samples[0][-1].item(), counts[name])
             counts[name] += 1
+            order.append(name)
         self.assertEqual(set(counts), {"a", "b"})
+        self.assertEqual(len(order), 100)
+        self.assertEqual(order, [name for name, _ in dataset])
+
+    def test_exhausted_source(self) -> None:
+        """Report the exhausted source if it cannot supply the requested groups."""
+        source = PackedDataset(
+            "a",
+            [torch.tensor([1, 2])],
+            context_length=1,
+            max_targets_per_sample=1,
+            split_to_fit=True,
+        )
+        with self.assertRaisesRegex(ValueError, "Source 'a' was exhausted"):
+            list(MixtureDataset([source], weights={}, seed=12, num_groups=2))
 
     def test_target_ratios(self) -> None:
         """Mix short and long sources by target count even across document cuts."""
         tokenizer = UnicodeBPE(["x", "y"], [])
         short_id = tokenizer.encode("x")[1]
-        sources = {
-            "short": DocumentDataset(["x"], tokenizer),
-            "long": DocumentDataset(["y" * 112], tokenizer),
-        }
-        dataset = GroupStream(
-            iter_groups=partial(
-                sample_mixture,
-                sources,
-                pack=partial(
-                    pack_sequences,
-                    context_length=16,
-                    max_targets_per_sample=15,
-                    split_to_fit=True,
-                ),
-                weights={"short": 0.3, "long": 0.7},
-                frequency_exponent=0,
-                source_selection_seed=43,
-                document_order_seed=46,
-                num_groups=512 * 8,
-            ),
+        sources = [
+            PackedDataset(
+                name,
+                DocumentDataset(texts, tokenizer),
+                sampler=ShuffledDocumentSampler(texts, frequency_exponent=0, seed=seed),
+                context_length=16,
+                max_targets_per_sample=15,
+                split_to_fit=True,
+            )
+            for name, texts, seed in [("short", ["x"], 47), ("long", ["y" * 112], 46)]
+        ]
+        dataset = MixtureDataset(
+            sources,
+            weights={"short": 0.3, "long": 0.7},
+            seed=43,
+            num_groups=512 * 8,
         )
         loader = DataLoader(dataset, batch_size=8, collate_fn=build_next_token_batch)
         counts = Counter()

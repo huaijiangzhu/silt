@@ -38,9 +38,10 @@ its samples are in use. A repeated draw encodes the document again.
 
 Choose the split-specific policies in `pipeline.py`. Keep sampling, packing,
 collation and masking independent of the split. Both loaders use one
-`DocumentDataset` per source, the same `pack_sequences` function and the
-same PyTorch automatic batching path. `GroupStream` adapts an iterator
-factory for PyTorch. Only the mixed training collator draws noise.
+`DocumentDataset` per source. `PackedDataset` reads indices from a sampler
+and packs the corresponding documents from that source. Each iteration
+starts a fresh sampler pass with its own packing state. Both loaders use
+PyTorch automatic batching. Only the mixed training collator draws noise.
 
 A group contains samples from one source with at most `model.context_length`
 targets in total. Each sample is a view containing its conditioning token
@@ -57,7 +58,7 @@ See [mixed block batches](#mixed-block-batches).
 
 ## Training mixture
 
-1. `sample_documents` repeats independently shuffled passes over a source.
+1. `ShuffledDocumentSampler` repeats shuffled passes over a source.
    Each copy is kept with probability `frequency ** -frequency_exponent`.
    With exponent 0.5 each of 16 copies has a 1 in 4 chance of being kept.
    If a pass would be empty, draw one document according to those probabilities.
@@ -65,7 +66,7 @@ See [mixed block batches](#mixed-block-batches).
    tokenization.
 2. With `split_to_fit=True`, fill each group exactly, continuing across
    passes and splitting at the remaining capacity or the sample limit.
-3. `sample_mixture` interleaves these groups according to `token_mixture`.
+3. `MixtureDataset` interleaves these groups according to `token_mixture`.
    Normalize weights over sources with training texts. Advance only the
    chosen source. Use independent RNGs for source selection, document
    sampling within each source and masking.
@@ -93,7 +94,9 @@ only consumed targets toward the budget, including those left unmasked.
 
 ## Validation
 
-`read_sources_in_order` traverses each source once in snapshot order.
+Use PyTorch's `ChainDataset` to traverse the packed sources in order.
+Each `PackedDataset` defaults to a `SequentialSampler` over its documents.
+Keep the sources in a list so each validation pass can start from the beginning.
 With `split_to_fit=False`, cut documents only at the sample limit.
 If the next sample does not fit, end the group early without padding.
 Keep the final partial group and the final partial batch.

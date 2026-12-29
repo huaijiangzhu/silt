@@ -1,48 +1,10 @@
 """Pack target tokens without joining unrelated contexts."""
 
-from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 
 import torch
 
 type SourceGroup = tuple[str, list[torch.Tensor]]
-
-
-def pack_sequences(
-    documents: Iterable[torch.Tensor],
-    *,
-    context_length: int,
-    max_targets_per_sample: int,
-    split_to_fit: bool,
-) -> Iterator[list[torch.Tensor]]:
-    """Pack one source, counting each transition once and preserving document boundaries.
-
-    Split long documents at the sample limit. If a sample exceeds the space
-    left in a group, either split it there or start the next group early.
-    The last target of each cut is the next sample's conditioning token.
-    """
-    if not 0 < max_targets_per_sample <= context_length:
-        raise ValueError("Sample limit must be positive and fit the context")
-    samples = []
-    remaining = context_length
-    for tokens in documents:
-        start = 0
-        while start < len(tokens) - 1:
-            count = min(len(tokens) - 1 - start, max_targets_per_sample)
-            if count > remaining and not split_to_fit:
-                yield samples
-                samples = []
-                remaining = context_length
-            count = min(count, remaining)
-            samples.append(tokens[start : start + count + 1])
-            start += count
-            remaining -= count
-            if remaining == 0:
-                yield samples
-                samples = []
-                remaining = context_length
-    if samples:
-        yield samples
 
 
 def cumulative_offsets(lengths: torch.Tensor) -> torch.Tensor:
