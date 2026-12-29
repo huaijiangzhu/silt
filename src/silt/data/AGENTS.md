@@ -17,9 +17,9 @@ across partitions. For example, select all three partitions of LCCC-base with
 
 ## Split and vocabulary
 
-`documents.py` reads one pinned Lance snapshot. A missing `source_split`
-column means that every document is unassigned. Migrate any legacy split
-labels embedded in source names before training on such tables.
+`documents.py` reads one pinned Lance snapshot. Require the `source_split`
+column even when every value is null. Migrate legacy split labels embedded
+in source names before training on those snapshots.
 
 `splits.py` applies the experiment's [split policy](../../../configs/AGENTS.md).
 Exact test matches take priority over validation, then training. Keep duplicates

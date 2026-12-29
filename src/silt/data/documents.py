@@ -28,17 +28,14 @@ def load_documents(
 
     dataset = lance.dataset(str(path), version=version)
     predicate = None if sources == ["all"] else ds.field("source").isin(sources)
-    columns = ["source", "text"]
-    if "source_split" in dataset.schema.names:
-        columns.append("source_split")
-    rows = dataset.to_table(columns=columns, filter=predicate)
+    rows = dataset.to_table(
+        columns=["source", "text", "source_split"], filter=predicate
+    )
     if predicate is not None:
         missing = set(sources) - set(rows["source"].unique().to_pylist())
         if missing:
             raise ValueError(f"Unknown source: {sorted(missing)}")
 
-    if "source_split" not in columns:
-        rows = rows.append_column("source_split", pa.nulls(len(rows), pa.string()))
     if rows["source"].null_count:
         raise ValueError("Missing document source")
     for label in rows["source_split"].unique().to_pylist():

@@ -30,6 +30,7 @@ class TrainingDataTest(unittest.TestCase):
                     {
                         "source": ["second", "first", "second", "first"],
                         "text": ["a", "b", "c", "a"],
+                        "source_split": pa.nulls(4, pa.string()),
                     }
                 ),
                 str(path),
@@ -64,6 +65,7 @@ class TrainingDataTest(unittest.TestCase):
                     {
                         "source": ["a", "b"] + ["a"] * 12 + ["b"] * 2,
                         "text": ["a", "a"] + ["b"] * 11 + ["c", "d" * 121, "e" * 253],
+                        "source_split": pa.nulls(16, pa.string()),
                     }
                 ),
                 str(path),

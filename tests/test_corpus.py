@@ -17,12 +17,24 @@ class CorpusTest(unittest.TestCase):
             path = Path(tmp) / "documents.lance"
             lance.write_dataset(
                 pa.table(
-                    {"source": ["a", "b", "c", "a"], "text": ["x", "y", "z", "x"]}
+                    {
+                        "source": ["a", "b", "c", "a"],
+                        "text": ["x", "y", "z", "x"],
+                        "source_split": pa.nulls(4, pa.string()),
+                    }
                 ),
                 str(path),
             )
             lance.write_dataset(
-                pa.table({"source": ["b"], "text": ["w"]}), str(path), mode="append"
+                pa.table(
+                    {
+                        "source": ["b"],
+                        "text": ["w"],
+                        "source_split": pa.nulls(1, pa.string()),
+                    }
+                ),
+                str(path),
+                mode="append",
             )
             rows, version = load_documents(path, source=["b", "a"])
             self.assertEqual(version, 2)
@@ -34,6 +46,17 @@ class CorpusTest(unittest.TestCase):
             for invalid in ([], ["a", "all"], ["a", "missing"]):
                 with self.assertRaises(ValueError):
                     load_documents(path, source=invalid)
+
+    def test_missing_source_split(self) -> None:
+        """Never infer that unlabeled legacy partitions are safe for training."""
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "documents.lance"
+            lance.write_dataset(
+                pa.table({"source": ["chat", "chat_test"], "text": ["a", "b"]}),
+                str(path),
+            )
+            with self.assertRaisesRegex(ValueError, "source_split"):
+                load_documents(path, source="all")
 
     def test_unknown_source_split(self) -> None:
         """A misspelled split label must not leak rows into training."""

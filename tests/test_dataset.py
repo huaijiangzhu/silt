@@ -41,6 +41,7 @@ class DocumentDatasetTest(unittest.TestCase):
                     {
                         "source": ["weibo"] * 4 + ["paper"],
                         "text": documents + ["ignored"],
+                        "source_split": pa.nulls(5, pa.string()),
                     }
                 ),
                 str(p),
