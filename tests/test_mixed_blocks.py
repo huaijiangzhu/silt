@@ -81,8 +81,10 @@ class MixedBlocksTest(unittest.TestCase):
         settings = config()
         tokenizer = UnicodeBPE(list("abc"), [])
         text = "abc" * 10
-        samples = split_into_samples(
-            DocumentDataset([text], tokenizer), settings.max_targets_per_sample
+        samples = list(
+            split_into_samples(
+                DocumentDataset([text], tokenizer), settings.max_targets_per_sample
+            )
         )
         self.assertEqual([len(sample) for sample in samples], [16, 16, 2])
         batch = collate_packed_batch(samples)

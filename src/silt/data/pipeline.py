@@ -35,7 +35,7 @@ def load_training_data(
     version: int | None,
     config: TrainingConfig,
 ) -> TrainingData:
-    """Encode the selected snapshot with a previously trained vocabulary."""
+    """Split the snapshot and prepare loaders without encoding any documents."""
     tokenizer = load_tokenizer(config.tokenizer / "tokenizer.json")
     splits, version = load_document_splits(
         path, source=source, version=version, config=config.split

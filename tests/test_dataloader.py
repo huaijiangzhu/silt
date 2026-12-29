@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import call, patch
 
 import torch
 
@@ -53,6 +54,27 @@ class DataLoaderTest(unittest.TestCase):
             create_validation_dataloader(
                 dataset, max_targets_per_sample=4, tokens_per_batch=3
             )
+
+    def test_validation_encodes_on_demand(self) -> None:
+        """An exact batch boundary must not request the next validation row."""
+        tokenizer = UnicodeBPE(list("abcdef"), [])
+        with patch.object(tokenizer, "encode", wraps=tokenizer.encode) as encode:
+            loader = create_validation_dataloader(
+                DocumentDataset(["abc", "d", "ef"], tokenizer),
+                max_targets_per_sample=2,
+                tokens_per_batch=4,
+            )
+            batches = iter(loader)
+            encode.assert_not_called()
+            self.assertEqual(next(batches).target_ids.numel(), 4)
+            encode.assert_called_once_with("abc")
+            self.assertEqual([b.target_ids.numel() for b in batches], [4, 1])
+            self.assertEqual(
+                encode.call_args_list, [call("abc"), call("d"), call("ef")]
+            )
+            encode.reset_mock()
+            self.assertEqual(next(iter(loader)).target_ids.numel(), 4)
+            encode.assert_called_once_with("abc")
 
     def test_pack_across_documents_and_context_boundaries(self) -> None:
         """The last target of a cut becomes the next segment's first input."""

@@ -40,12 +40,12 @@ def pack_sequences(
 
 def split_into_samples(
     documents: Iterable[torch.Tensor], max_targets_per_sample: int
-) -> list[torch.Tensor]:
-    """Split validation documents at fixed offsets, preserving every tail."""
+) -> Iterator[torch.Tensor]:
+    """Yield validation samples on demand, preserving every document tail."""
     if max_targets_per_sample < 1:
         raise ValueError("max_targets_per_sample must be positive")
-    return [
+    return (
         tokens[start : start + max_targets_per_sample + 1]
         for tokens in documents
         for start in range(0, len(tokens) - 1, max_targets_per_sample)
-    ]
+    )

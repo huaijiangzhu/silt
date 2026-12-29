@@ -3,6 +3,7 @@ import unittest
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import call, patch
 
 import lance
 import pyarrow as pa
@@ -19,13 +20,18 @@ class DocumentDatasetTest(unittest.TestCase):
     """Check document sampling and transitions across sample boundaries."""
 
     def test_whole_documents(self) -> None:
-        """Preserve one cached token sequence per row even for repeated texts."""
+        """Encode only requested rows and retain no tensor between draws."""
         tokenizer = UnicodeBPE(list("abcd"), [])
-        documents = DocumentDataset(["abcd", "a", "abcd"], tokenizer)
-        self.assertEqual(len(documents), 3)
-        self.assertIs(documents[0], documents[0])
+        with patch.object(tokenizer, "encode", wraps=tokenizer.encode) as encode:
+            documents = DocumentDataset(["abcd", "a", "abcd"], tokenizer)
+            self.assertEqual(len(documents), 3)
+            encode.assert_not_called()
+            first = documents[0]
+            encode.assert_called_once_with("abcd")
+            first[1] = SpecialToken.PAD
+            torch.testing.assert_close(documents[0], documents[2])
+            self.assertEqual(encode.call_args_list, [call("abcd")] * 3)
         self.assertEqual(documents[0].tolist(), tokenizer.encode("abcd"))
-        torch.testing.assert_close(documents[0], documents[2])
         samples = split_into_samples(documents, max_targets_per_sample=2)
         self.assertEqual([len(s) - 1 for s in samples], [2, 2, 1, 2, 2, 2, 1])
         with self.assertRaises(ValueError):

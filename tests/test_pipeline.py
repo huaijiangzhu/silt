@@ -3,12 +3,13 @@
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 import lance
 import pyarrow as pa
 import torch
 
-from silt.config import TrainingConfig
+from silt.config import PredefinedSplitConfig, TrainingConfig
 from silt.data.diffusion import prepare_denoising_batch
 from silt.data.pipeline import load_training_data
 from silt.tokenizers import UnicodeBPE, save_tokenizer
@@ -56,6 +57,42 @@ class TrainingDataTest(unittest.TestCase):
             for loader in data.validation_loaders.values():
                 targets = torch.cat([batch.target_ids for batch in loader])
                 self.assertEqual(targets.tolist(), tokenizer.encode("a")[1:])
+
+    def test_online_tokenization(self) -> None:
+        """A long draw feeds successive batches without touching another source or validation."""
+        config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
+        config.token_mixture = {"second": 1e-30}
+        config.split = PredefinedSplitConfig(type="predefined")
+        text = "a" * (2 * config.tokens_per_batch - 1)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "documents.lance"
+            lance.write_dataset(
+                pa.table(
+                    {
+                        "source": ["first", "second", "first"],
+                        "text": [text, "b", "v"],
+                        "source_split": ["train", "train", "validation"],
+                    }
+                ),
+                str(path),
+            )
+            config.tokenizer = Path(tmp)
+            save_tokenizer(UnicodeBPE(list("abv"), []), Path(tmp) / "tokenizer.json")
+            with patch.object(
+                UnicodeBPE, "encode", autospec=True, side_effect=UnicodeBPE.encode
+            ) as encode:
+                data = load_training_data(path, source="all", version=1, config=config)
+                encode.assert_not_called()
+                first = next(data.training_batches)
+                second = next(data.training_batches)
+                encode.assert_called_once_with(data.tokenizer, text)
+                next(data.training_batches)
+                self.assertEqual(encode.call_count, 2)
+                next(iter(data.validation_loaders["first"]))
+                self.assertEqual(encode.call_count, 3)
+                encode.assert_called_with(data.tokenizer, "v")
+            targets = torch.cat([first.target_ids, second.target_ids])
+            self.assertEqual(targets.tolist(), data.tokenizer.encode(text)[1:])
 
     def test_missing_tokenizer(self) -> None:
         """Fail before reading the corpus when the requested artifact is absent."""
