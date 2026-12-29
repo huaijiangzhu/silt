@@ -2,20 +2,21 @@
 
 import unittest
 from collections import Counter
+from functools import partial
 from itertools import count, islice
 
 import torch
 from torch.utils.data import DataLoader
 
-from silt.config import AutoregressiveConfig
 from silt.data import (
+    BatchCollator,
     DocumentDataset,
-    TrainingCollator,
-    TrainingDataset,
+    GroupStream,
     mix_datasets,
+    pack_sequences,
     sample_documents,
 )
-from silt.data.sampler import keep_probabilities
+from silt.data.sampler import keep_probabilities, sample_mixture
 from silt.tokenizers import UnicodeBPE
 
 
@@ -75,24 +76,29 @@ class SamplingTest(unittest.TestCase):
         """Mix short and long sources by target count even across document cuts."""
         tokenizer = UnicodeBPE(["x", "y"], [])
         short_id = tokenizer.encode("x")[1]
-        model = AutoregressiveConfig(
-            n_layer=1, n_head=1, n_embd=16, dropout=0, context_length=16
+        sources = {
+            "short": DocumentDataset(["x"], tokenizer),
+            "long": DocumentDataset(["y" * 112], tokenizer),
+        }
+        dataset = GroupStream(
+            iter_groups=partial(
+                sample_mixture,
+                sources,
+                pack=partial(
+                    pack_sequences,
+                    context_length=16,
+                    max_targets_per_sample=15,
+                    split_to_fit=True,
+                ),
+                weights={"short": 0.3, "long": 0.7},
+                frequency_exponent=0,
+                seed=42,
+                num_groups=512 * 8,
+            ),
+            collator=BatchCollator(tokenizer.vocab_size, None),
+            seed=0,
         )
-        dataset = TrainingDataset(
-            texts_by_source={"short": ["x"], "long": ["y" * 112]},
-            tokenizer=tokenizer,
-            context_length=16,
-            max_targets_per_sample=15,
-            token_mixture={"short": 0.3, "long": 0.7},
-            frequency_exponent=0,
-            seed=42,
-            num_groups=512 * 8,
-        )
-        loader = DataLoader(
-            dataset,
-            batch_size=8,
-            collate_fn=TrainingCollator(model, tokenizer.vocab_size, seed=0),
-        )
+        loader = DataLoader(dataset, batch_size=8, collate_fn=dataset.collate)
         counts = Counter()
         mixed = False
         for batch in loader:

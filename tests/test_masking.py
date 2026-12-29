@@ -60,7 +60,10 @@ class MaskingTest(unittest.TestCase):
             ),
         ):
             prepared = prepare_denoising_batch(
-                config, batch, mask_id, torch.Generator().manual_seed(0), training=True
+                batch,
+                mask_id,
+                torch.Generator().manual_seed(0),
+                block_sizes=config.training_block_sizes,
             )
 
         shifted = [bos, 8]

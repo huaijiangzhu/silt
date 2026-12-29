@@ -34,31 +34,39 @@ Only `silt-train-tokenizer` fits Unicode BPE, using the resulting training texts
 the complete document with BOS and EOS. Keep the resulting tensor only while
 its samples are in use. A repeated draw encodes the document again.
 
+## Shared loading pipeline
+
+Choose the split-specific policies in `pipeline.py`. Keep sampling, packing,
+collation and masking independent of the split. Both loaders use one
+`DocumentDataset` per source, the same `pack_sequences` function and the
+same PyTorch automatic batching path. `GroupStream` adapts an iterator
+factory for PyTorch and starts a new collation RNG on each pass.
+
+A group contains samples from one source with at most `model.context_length`
+targets in total. Each sample is a view containing its conditioning token
+plus its targets. When cutting a long document, carry the last target into
+the next sample as input. Never insert BOS or EOS at a cut. Each sample
+restarts positions and has its own attention segment.
+
+`DataLoader` takes `tokens_per_batch // model.context_length` groups at a
+time. `BatchCollator` counts actual targets before masking and shifts each
+sample independently. For mixed diffusion, pass a tuple to sample widths
+or an integer to use a fixed width. See [mixed block batches](#mixed-block-batches).
+
 ## Training mixture
 
-1. `sample_documents` independently repeats shuffled passes over one source.
+1. `sample_documents` repeats independently shuffled passes over a source.
    Each copy is kept with probability `frequency ** -frequency_exponent`.
-   Count exact matches within this source's training split. With exponent 0.5
-   each of 16 copies has a 1 in 4 chance of being kept. If a pass would be
-   empty, draw one document according to the same probabilities. Draw indices
-   before encoding so skipped rows and idle sources cost no tokenization.
-2. `pack_sequences` fills groups of exactly `model.context_length` targets
-   within each source. Keep filling across passes, including for tiny sources.
-   A group holds views of the original documents. Split at the remaining
-   capacity and at the model's per-sample limit. Carry the last target into
-   the next view as input. Never insert BOS or EOS at a cut.
-3. `mix_datasets` selects one source per group according to `token_mixture`.
-   Normalize weights across sources with training texts. Unspecified sources
-   get weight 1. Only advance the chosen stream. Use a dedicated RNG for
-   source selection and one RNG per source for document sampling.
-4. Each `TrainingDataset` item contains one source and a group of
-   `model.context_length` targets. PyTorch's `DataLoader` takes
-   `tokens_per_batch // model.context_length` items per batch.
-   `TrainingCollator` accounts for the sources and calls `collate_packed_batch`
-   to shift each view independently. Each view restarts positions at zero
-   and has its own attention segment. There is no training padding or
-   cross-document target. Mixed diffusion also samples block widths and
-   masks and computes attention ranges and weighted targets here.
+   With exponent 0.5 each of 16 copies has a 1 in 4 chance of being kept.
+   If a pass would be empty, draw one document according to those probabilities.
+   Draw indices before encoding so skipped rows and idle sources cost no
+   tokenization.
+2. With `split_to_fit=True`, fill each group exactly, continuing across
+   passes and splitting at the remaining capacity or the sample limit.
+3. `sample_mixture` interleaves these groups according to `token_mixture`.
+   Normalize weights over sources with training texts. Advance only the
+   chosen source. Use independent RNGs for source selection, document
+   sampling within each source and masking.
 
 The presets combine eight groups of 256 targets per 2,048-target update.
 With only the two configured sources selected, their expected target shares
@@ -81,14 +89,15 @@ only consumed targets toward the budget, including those left unmasked.
 
 ## Validation
 
-`ValidationDataset` traverses all sources in order. Reset the validation noise
-generator once per pass, including when the worker persists across passes.
-Use `batch_size=None` for this loader because `batch_validation_samples`
-already groups variable-length samples by their actual target counts.
-Encode documents in snapshot order and split at the model's sample limit.
-Emit a full batch immediately and keep each source's partial tail separate.
-Do not resample, reweight, or split at training group boundaries. Test
-that every transition including EOS appears exactly once.
+`read_sources_in_order` traverses each source once in snapshot order.
+With `split_to_fit=False`, cut documents only at the sample limit.
+If the next sample does not fit, end the group early without padding.
+Keep the final partial group and the final partial batch.
+
+When one DataLoader batch spans multiple sources, `BatchCollator.by_source`
+collates each run separately for source-level metrics. Weight losses by
+actual target counts. Replay the same noise stream across sources on every
+pass. Changing the grouping can change which masks a given seed generates.
 
 ## Mixed block batches
 

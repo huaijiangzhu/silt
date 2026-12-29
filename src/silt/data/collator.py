@@ -2,16 +2,15 @@
 
 from collections import Counter
 from dataclasses import dataclass
-from functools import cached_property
+from itertools import groupby
+from operator import itemgetter
 
 import torch
 
-from silt.config import MixedBlockDiffusionConfig, ModelConfig
 from silt.data.diffusion import DenoisingBatch, prepare_denoising_batch
-from silt.data.packing import PackedBatch, build_sequence_packing
+from silt.data.packing import PackedBatch, SourceGroup, build_sequence_packing
 
 type ModelBatch = PackedBatch | DenoisingBatch
-type SourceGroup = tuple[str, list[torch.Tensor]]
 
 
 def collate_packed_batch(
@@ -27,29 +26,32 @@ def collate_packed_batch(
     )
 
 
-@dataclass
-class TrainingCollator:
-    """Turn a list of source groups selected by DataLoader into one model input."""
+@dataclass(frozen=True)
+class BatchCollator:
+    """Shift packed samples and optionally denoise with fixed or sampled widths."""
 
-    model: ModelConfig
-    vocab_size: int
-    seed: int
+    mask_id: int
+    block_sizes: int | tuple[int, ...] | None
 
-    @cached_property
-    def noise_rng(self) -> torch.Generator:
-        """Create the noise generator in the process that performs collation."""
-        return torch.Generator().manual_seed(self.seed)
-
-    def __call__(self, groups: list[SourceGroup]) -> ModelBatch:
-        """Keep all sample boundaries and count targets before masking."""
+    def __call__(self, groups: list[SourceGroup], rng: torch.Generator) -> ModelBatch:
+        """Count actual targets before masking, including partial groups."""
         samples = []
         counts: Counter[str] = Counter()
         for source, group in groups:
             samples.extend(group)
-            counts[source] += self.model.context_length
+            counts[source] += sum(len(sample) - 1 for sample in group)
         batch = collate_packed_batch(samples, tokens_by_source=dict(counts))
-        if isinstance(self.model, MixedBlockDiffusionConfig):
-            return prepare_denoising_batch(
-                self.model, batch, self.vocab_size, self.noise_rng, training=True
-            )
-        return batch
+        if self.block_sizes is None:
+            return batch
+        return prepare_denoising_batch(
+            batch, self.mask_id, rng, block_sizes=self.block_sizes
+        )
+
+    def by_source(
+        self, groups: list[SourceGroup], rng: torch.Generator
+    ) -> list[tuple[str, ModelBatch]]:
+        """Keep adjacent sources separate when a loader batch spans a boundary."""
+        return [
+            (name, self(list(run), rng))
+            for name, run in groupby(groups, key=itemgetter(0))
+        ]

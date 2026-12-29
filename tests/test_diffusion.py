@@ -56,11 +56,10 @@ class DiffusionTest(unittest.TestCase):
             torch.autocast("cuda", dtype=torch.bfloat16),
         ):
             prepared = prepare_denoising_batch(
-                model.config,
                 batch,
                 model.mask_id,
                 torch.Generator().manual_seed(0),
-                training=model.training,
+                block_sizes=model.config.tokens_per_block,
             )
             loss = denoising_loss(model, prepared.to("cuda", non_blocking=True))
         self.assertEqual(loss.item(), 0)

@@ -63,7 +63,7 @@ class ValidationSplitTest(unittest.TestCase):
                     targets = torch.cat(
                         [
                             b.target_ids
-                            for source, b in data.validation_loader
+                            for source, b in data.validation_batches()
                             if source == "chat"
                         ]
                     )

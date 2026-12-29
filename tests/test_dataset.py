@@ -10,7 +10,7 @@ import pyarrow as pa
 import torch
 
 from silt.config import RandomSplitConfig
-from silt.data import DocumentDataset, batch_validation_samples, split_into_samples
+from silt.data import DocumentDataset, collate_packed_batch, pack_sequences
 from silt.data.documents import load_documents
 from silt.data.splits import split_documents
 from silt.tokenizers import SpecialToken, UnicodeBPE
@@ -32,10 +32,20 @@ class DocumentDatasetTest(unittest.TestCase):
             torch.testing.assert_close(documents[0], documents[2])
             self.assertEqual(encode.call_args_list, [call("abcd")] * 3)
         self.assertEqual(documents[0].tolist(), tokenizer.encode("abcd"))
-        samples = split_into_samples(documents, max_targets_per_sample=2)
+        groups = pack_sequences(
+            documents, context_length=3, max_targets_per_sample=2, split_to_fit=False
+        )
+        samples = itertools.chain.from_iterable(groups)
         self.assertEqual([len(s) - 1 for s in samples], [2, 2, 1, 2, 2, 2, 1])
         with self.assertRaises(ValueError):
-            split_into_samples(documents, max_targets_per_sample=0)
+            next(
+                pack_sequences(
+                    documents,
+                    context_length=3,
+                    max_targets_per_sample=0,
+                    split_to_fit=False,
+                )
+            )
 
     def test_document_isolation(self) -> None:
         """Count every transition once without crossing document boundaries."""
@@ -69,12 +79,14 @@ class DocumentDatasetTest(unittest.TestCase):
         actual = Counter()
         for split in (train, val):
             starts = Counter()
-            loader = batch_validation_samples(
+            groups = pack_sequences(
                 DocumentDataset(split, tokenizer),
                 max_targets_per_sample=2,
-                tokens_per_batch=3,
+                context_length=3,
+                split_to_fit=False,
             )
-            for batch in loader:
+            for group in groups:
+                batch = collate_packed_batch(group)
                 self.assertLessEqual(
                     batch.packing.sample_offsets.diff().max().item(), 2
                 )

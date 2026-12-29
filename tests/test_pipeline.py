@@ -57,7 +57,7 @@ class TrainingDataTest(unittest.TestCase):
                 training.target_ids.tolist(),
                 tokenizer.encode("b")[1:] * (config.tokens_per_batch // 2),
             )
-            validation = list(data.validation_loader)
+            validation = list(data.validation_batches())
             self.assertEqual([source for source, _ in validation], ["second", "first"])
             for _, batch in validation:
                 self.assertEqual(batch.target_ids.tolist(), tokenizer.encode("a")[1:])
@@ -94,7 +94,7 @@ class TrainingDataTest(unittest.TestCase):
                 encode.assert_called_once_with(data.tokenizer, text)
                 next(train_batches)
                 self.assertEqual(encode.call_count, 2)
-                next(iter(data.validation_loader))
+                next(data.validation_batches())
                 self.assertEqual(encode.call_count, 3)
                 encode.assert_called_with(data.tokenizer, "v")
             targets = torch.cat([first.target_ids, second.target_ids])
@@ -178,6 +178,43 @@ class TrainingDataTest(unittest.TestCase):
             self.assertTrue(any(len(batch) == 2 for batch in draws[0]))
             self.assertEqual(draws[0], draws[1])
 
+    def test_validation_source_boundary_inside_loader_batch(self) -> None:
+        """Keep document context and isolate sources across successive loader batches."""
+        config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
+        config.prefetch_depth = 0
+        config.split = PredefinedSplitConfig(type="predefined")
+        config.tokens_per_batch = 2 * config.model.context_length
+        texts = ["x", "a" * 39, "b" * 39, "c" * 39, "d" * 80]
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "documents.lance"
+            lance.write_dataset(
+                pa.table(
+                    {
+                        "source": ["a", "a", "a", "a", "b"],
+                        "text": texts,
+                        "source_split": ["train"] + ["validation"] * 4,
+                    }
+                ),
+                str(path),
+            )
+            config.tokenizer = Path(tmp)
+            tokenizer = UnicodeBPE(list("xabcd"), [])
+            save_tokenizer(tokenizer, Path(tmp) / "tokenizer.json")
+            data = load_training_data(path, source="all", version=1, config=config)
+        batches = list(data.validation_batches())
+        self.assertEqual(
+            [(s, b.num_targets) for s, b in batches],
+            [("a", 80), ("a", 40), ("b", 64), ("b", 17)],
+        )
+        for source, batch in batches:
+            self.assertEqual(batch.tokens_by_source, {source: batch.num_targets})
+        self.assertEqual(batches[0][1].packing.sample_offsets.tolist(), [0, 40, 80])
+        targets = torch.cat([b.target_ids for _, b in batches])
+        self.assertEqual(
+            targets.tolist(),
+            [t for text in texts[1:] for t in tokenizer.encode(text)[1:]],
+        )
+
     def test_prefetched_denoising_batches(self) -> None:
         """The producer draws training noise in order and replays validation noise."""
         settings = TrainingConfig.model_validate_json(
@@ -214,7 +251,9 @@ class TrainingDataTest(unittest.TestCase):
         self.assertEqual(data.training_loader.num_workers, 1)
         self.assertEqual(data.training_loader.prefetch_factor, 2)
         self.assertEqual(reference.training_loader.num_workers, 0)
-        self.assertIsNone(data.validation_loader.batch_size)
+        self.assertEqual(
+            data.validation_loader.batch_size, data.training_loader.batch_size
+        )
         self.assertTrue(data.validation_loader.persistent_workers)
 
         rng_state = torch.get_rng_state()
@@ -226,11 +265,13 @@ class TrainingDataTest(unittest.TestCase):
             self.assertEqual(sum(batch.tokens_by_source.values()), batch.num_targets)
             torch.testing.assert_close(asdict(batch), asdict(expected), rtol=0, atol=0)
 
+        expected_pass = list(reference.validation_batches())
         for _ in range(2):
             sources = []
             for (source, batch), (other, expected) in zip(
-                data.validation_loader, reference.validation_loader, strict=True
+                data.validation_batches(), expected_pass, strict=True
             ):
+                self.assertEqual(batch.tokens_by_source, {source: 25})
                 sources.append(source)
                 self.assertEqual(source, other)
                 torch.testing.assert_close(

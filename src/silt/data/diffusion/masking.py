@@ -5,7 +5,6 @@ from typing import Self
 
 import torch
 
-from silt.config import MixedBlockDiffusionConfig
 from silt.data.diffusion.blocks import (
     BlockPacking,
     pack_mixed_blocks,
@@ -61,19 +60,18 @@ def sample_timestep_mask(
 
 
 def prepare_denoising_batch(
-    config: MixedBlockDiffusionConfig,
     batch: PackedBatch,
     mask_id: int,
     rng: torch.Generator,
     *,
-    training: bool,
+    block_sizes: int | tuple[int, ...],
 ) -> DenoisingBatch:
     """Score every shifted AR target and only masked targets in larger blocks."""
     count = len(batch.packing.sample_offsets) - 1
-    if training:
-        widths = sample_block_sizes(count, config.training_block_sizes, rng)
+    if isinstance(block_sizes, int):
+        widths = torch.full((count,), block_sizes)
     else:
-        widths = torch.full((count,), config.tokens_per_block)
+        widths = sample_block_sizes(count, block_sizes, rng)
     blocks = pack_mixed_blocks(batch, widths, mask_id)
 
     # Width one already has shifted clean inputs. Give each AR target unit

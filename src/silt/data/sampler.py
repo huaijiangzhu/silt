@@ -1,14 +1,19 @@
 """Sample documents within each source and interleave the resulting streams."""
 
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from itertools import islice
 
 import torch
-from torch.utils.data import Dataset
+
+from silt.data.dataset import DocumentDataset
+from silt.data.packing import SourceGroup
+
+type Packer = Callable[[Iterable[torch.Tensor]], Iterator[list[torch.Tensor]]]
 
 
 def keep_probabilities(texts: Sequence[str], frequency_exponent: float) -> torch.Tensor:
-    """Discount exact duplicates within one training source."""
+    """Discount exact duplicates within one source."""
     counts = Counter(texts)
     return torch.tensor(
         [counts[text] ** (-frequency_exponent) for text in texts], dtype=torch.float64
@@ -16,7 +21,7 @@ def keep_probabilities(texts: Sequence[str], frequency_exponent: float) -> torch
 
 
 def sample_documents(
-    documents: Dataset[torch.Tensor],
+    documents: DocumentDataset,
     *,
     probabilities: torch.Tensor,
     rng: torch.Generator,
@@ -44,7 +49,7 @@ def mix_datasets[T](
 ) -> Iterator[tuple[str, T]]:
     """Draw a source by relative weight and advance only its stream."""
     if not datasets:
-        raise ValueError("Need at least one training source")
+        raise ValueError("Need at least one source")
     names = sorted(datasets)
     relative = torch.tensor(
         [weights.get(name, 1.0) for name in names], dtype=torch.float64
@@ -62,5 +67,39 @@ def mix_datasets[T](
             try:
                 item = next(datasets[name])
             except StopIteration as exc:
-                raise ValueError(f"Training source {name!r} was exhausted") from exc
+                raise ValueError(f"Source {name!r} was exhausted") from exc
             yield name, item
+
+
+def sample_mixture(
+    sources: Mapping[str, DocumentDataset],
+    *,
+    pack: Packer,
+    weights: Mapping[str, float],
+    frequency_exponent: float,
+    seed: int,
+    num_groups: int,
+) -> Iterator[SourceGroup]:
+    """Mix independently shuffled sources until the requested group count."""
+    streams = {}
+    for index, name in enumerate(sorted(sources)):
+        documents = sources[name]
+        draws = sample_documents(
+            documents,
+            probabilities=keep_probabilities(documents.texts, frequency_exponent),
+            rng=torch.Generator().manual_seed(seed + 4 + index),
+        )
+        streams[name] = pack(draws)
+    mixture = mix_datasets(
+        streams, weights=weights, rng=torch.Generator().manual_seed(seed + 1)
+    )
+    yield from islice(mixture, num_groups)
+
+
+def read_sources_in_order(
+    sources: Mapping[str, DocumentDataset], *, pack: Packer
+) -> Iterator[SourceGroup]:
+    """Read each document once and flush the last group of every source."""
+    for source, documents in sources.items():
+        for group in pack(documents):
+            yield source, group

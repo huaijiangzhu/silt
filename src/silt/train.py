@@ -40,7 +40,7 @@ def evaluate(
     model.eval()
     total, count = 0.0, 0
     by_source = {}
-    for source, batches in groupby(data.validation_loader, key=itemgetter(0)):
+    for source, batches in groupby(data.validation_batches(), key=itemgetter(0)):
         subtotal = torch.zeros((), device="cuda", dtype=torch.float64)
         size = 0
         for _, batch in batches:

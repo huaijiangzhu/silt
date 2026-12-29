@@ -5,29 +5,35 @@ from dataclasses import dataclass, field
 
 import torch
 
+type SourceGroup = tuple[str, list[torch.Tensor]]
+
 
 def pack_sequences(
     documents: Iterable[torch.Tensor],
     *,
     context_length: int,
-    max_targets_per_sample: int | None = None,
+    max_targets_per_sample: int,
+    split_to_fit: bool,
 ) -> Iterator[list[torch.Tensor]]:
-    """Yield groups of exactly context_length targets from one source.
+    """Pack one source, counting each transition once and preserving document boundaries.
 
-    Each view contains its conditioning token plus the targets it contributes.
-    A cut reuses the last target as the next input. Each view starts a new
-    attention segment, even when a document continues in the next group.
+    Split long documents at the sample limit. If a sample exceeds the space
+    left in a group, either split it there or start the next group early.
+    The last target of each cut is the next sample's conditioning token.
     """
-    if max_targets_per_sample is None:
-        max_targets_per_sample = context_length
-    if context_length < 1 or max_targets_per_sample < 1:
-        raise ValueError("Context and sample lengths must be positive")
+    if not 0 < max_targets_per_sample <= context_length:
+        raise ValueError("Sample limit must be positive and fit the context")
     samples = []
     remaining = context_length
     for tokens in documents:
         start = 0
         while start < len(tokens) - 1:
-            count = min(len(tokens) - 1 - start, remaining, max_targets_per_sample)
+            count = min(len(tokens) - 1 - start, max_targets_per_sample)
+            if count > remaining and not split_to_fit:
+                yield samples
+                samples = []
+                remaining = context_length
+            count = min(count, remaining)
             samples.append(tokens[start : start + count + 1])
             start += count
             remaining -= count
@@ -36,20 +42,7 @@ def pack_sequences(
                 samples = []
                 remaining = context_length
     if samples:
-        raise ValueError("Training stream ended with fewer than context_length targets")
-
-
-def split_into_samples(
-    documents: Iterable[torch.Tensor], max_targets_per_sample: int
-) -> Iterator[torch.Tensor]:
-    """Yield validation samples on demand, preserving every document tail."""
-    if max_targets_per_sample < 1:
-        raise ValueError("max_targets_per_sample must be positive")
-    return (
-        tokens[start : start + max_targets_per_sample + 1]
-        for tokens in documents
-        for start in range(0, len(tokens) - 1, max_targets_per_sample)
-    )
+        yield samples
 
 
 def cumulative_offsets(lengths: torch.Tensor) -> torch.Tensor:
@@ -95,7 +88,7 @@ def build_sequence_packing(lengths: torch.Tensor) -> SequencePacking:
 
 @dataclass(frozen=True)
 class PackedBatch:
-    """Pair model inputs with next-token targets for the training loop."""
+    """Pair model inputs with next-token targets for the model."""
 
     input_ids: torch.Tensor
     target_ids: torch.Tensor

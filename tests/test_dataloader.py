@@ -4,11 +4,9 @@ from unittest.mock import call, patch
 
 import torch
 
-from silt.config import AutoregressiveConfig
 from silt.data import (
+    BatchCollator,
     DocumentDataset,
-    TrainingCollator,
-    batch_validation_samples,
     collate_packed_batch,
     pack_sequences,
 )
@@ -48,14 +46,20 @@ class DataLoaderTest(unittest.TestCase):
             ["ab", "c", "de", "fgh"], UnicodeBPE(list("abcdefgh"), [])
         )
         for _ in range(2):
-            batches = batch_validation_samples(
-                dataset, max_targets_per_sample=4, tokens_per_batch=5
+            batches = pack_sequences(
+                dataset, max_targets_per_sample=4, split_to_fit=False, context_length=5
             )
-            self.assertEqual([b.target_ids.numel() for b in batches], [5, 3, 4])
+            self.assertEqual(
+                [sum(len(sample) - 1 for sample in group) for group in batches],
+                [5, 3, 4],
+            )
         with self.assertRaises(ValueError):
             next(
-                batch_validation_samples(
-                    dataset, max_targets_per_sample=4, tokens_per_batch=3
+                pack_sequences(
+                    dataset,
+                    max_targets_per_sample=4,
+                    split_to_fit=False,
+                    context_length=3,
                 )
             )
 
@@ -63,17 +67,22 @@ class DataLoaderTest(unittest.TestCase):
         """Starting another pass must not reset or advance an existing iterator."""
         tokenizer = UnicodeBPE(list("abcdef"), [])
         make_batches = partial(
-            batch_validation_samples,
+            pack_sequences,
             DocumentDataset(["abc", "def"], tokenizer),
             max_targets_per_sample=2,
-            tokens_per_batch=4,
+            split_to_fit=False,
+            context_length=4,
         )
         first = make_batches()
         second = make_batches()
         for text in ("abc", "def"):
             expected = tokenizer.encode(text)[1:]
-            self.assertEqual(next(first).target_ids.tolist(), expected)
-            self.assertEqual(next(second).target_ids.tolist(), expected)
+            self.assertEqual(
+                collate_packed_batch(next(first)).target_ids.tolist(), expected
+            )
+            self.assertEqual(
+                collate_packed_batch(next(second)).target_ids.tolist(), expected
+            )
         self.assertIsNone(next(first, None))
         self.assertIsNone(next(second, None))
 
@@ -82,32 +91,36 @@ class DataLoaderTest(unittest.TestCase):
         tokenizer = UnicodeBPE(list("abcdef"), [])
         with patch.object(tokenizer, "encode", wraps=tokenizer.encode) as encode:
             make_batches = partial(
-                batch_validation_samples,
+                pack_sequences,
                 DocumentDataset(["abc", "d", "ef"], tokenizer),
                 max_targets_per_sample=2,
-                tokens_per_batch=4,
+                split_to_fit=False,
+                context_length=4,
             )
             batches = make_batches()
             encode.assert_not_called()
-            self.assertEqual(next(batches).target_ids.numel(), 4)
+            self.assertEqual(collate_packed_batch(next(batches)).target_ids.numel(), 4)
             encode.assert_called_once_with("abc")
-            self.assertEqual([b.target_ids.numel() for b in batches], [4, 1])
+            self.assertEqual(
+                [sum(len(sample) - 1 for sample in group) for group in batches], [4, 1]
+            )
             self.assertEqual(
                 encode.call_args_list, [call("abc"), call("d"), call("ef")]
             )
             encode.reset_mock()
-            self.assertEqual(next(make_batches()).target_ids.numel(), 4)
+            self.assertEqual(
+                collate_packed_batch(next(make_batches())).target_ids.numel(), 4
+            )
             encode.assert_called_once_with("abc")
 
     def test_pack_across_documents_and_context_boundaries(self) -> None:
         """The last target of a cut becomes the next segment's first input."""
         docs = [torch.tensor([1, 4, 2]), torch.tensor([1, 5, 6, 7, 8, 9, 2])]
-        packed = pack_sequences(docs, context_length=4, max_targets_per_sample=3)
-        model = AutoregressiveConfig(
-            n_layer=1, n_head=1, n_embd=16, dropout=0, context_length=4
+        packed = pack_sequences(
+            docs, context_length=4, max_targets_per_sample=3, split_to_fit=True
         )
-        collate = TrainingCollator(model, vocab_size=10, seed=0)
-        batch = collate([("a", group) for group in packed])
+        collate = BatchCollator(mask_id=10, block_sizes=None)
+        batch = collate([("a", group) for group in packed], torch.Generator())
         self.assertEqual(batch.input_ids.tolist(), [1, 4, 1, 5, 6, 7, 8, 9])
         self.assertEqual(batch.target_ids.tolist(), [4, 2, 5, 6, 7, 8, 9, 2])
         self.assertEqual(batch.packing.sample_offsets.tolist(), [0, 2, 4, 7, 8])
@@ -115,3 +128,21 @@ class DataLoaderTest(unittest.TestCase):
         self.assertEqual(batch.tokens_by_source, {"a": 8})
         self.assertNotIn(SpecialToken.BOS, batch.target_ids)
         self.assertEqual(batch.target_ids.tolist().count(SpecialToken.EOS), 2)
+
+    def test_split_to_fit(self) -> None:
+        """Cut at a group boundary only when requested and never lose a target."""
+        docs = [torch.arange(181), torch.arange(101)]
+        for split, expected in [(True, [[180, 76], [24]]), (False, [[180], [100]])]:
+            groups = list(
+                pack_sequences(
+                    docs,
+                    context_length=256,
+                    max_targets_per_sample=256,
+                    split_to_fit=split,
+                )
+            )
+            self.assertEqual(
+                [[len(sample) - 1 for sample in group] for group in groups], expected
+            )
+            targets = torch.cat([sample[1:] for group in groups for sample in group])
+            torch.testing.assert_close(targets, torch.cat([doc[1:] for doc in docs]))
