@@ -66,7 +66,8 @@ shares. Counts refer to original targets before diffusion masking.
 
 ## Validation
 
-Each validation pass encodes documents in snapshot order per source. Split at
+`ValidationDataLoader` creates an independent iterator for each pass and yields
+`PackedBatch` directly. Encode documents in snapshot order per source. Split at
 the model's sample limit and greedily batch complete samples. Yield full batches
 immediately and keep the partial tail. Restart the stream for each evaluation
 without caching lengths, samples or batches.

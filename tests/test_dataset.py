@@ -10,7 +10,7 @@ import pyarrow as pa
 import torch
 
 from silt.config import RandomSplitConfig
-from silt.data import DocumentDataset, create_validation_dataloader, split_into_samples
+from silt.data import DocumentDataset, ValidationDataLoader, split_into_samples
 from silt.data.documents import load_documents
 from silt.data.splits import split_documents
 from silt.tokenizers import SpecialToken, UnicodeBPE
@@ -69,7 +69,7 @@ class DocumentDatasetTest(unittest.TestCase):
         actual = Counter()
         for split in (train, val):
             starts = Counter()
-            loader = create_validation_dataloader(
+            loader = ValidationDataLoader(
                 DocumentDataset(split, tokenizer),
                 max_targets_per_sample=2,
                 tokens_per_batch=3,

@@ -9,11 +9,10 @@ from pathlib import Path
 
 import torch
 from torch.nn import functional as F
-from torch.utils.data import DataLoader
 
 from silt.checkpoint import CheckpointManager
 from silt.config import TrainingConfig
-from silt.data import PackedBatch
+from silt.data import PackedBatch, ValidationDataLoader
 from silt.data.pipeline import load_training_data
 from silt.diffusion import denoising_loss
 from silt.models import AutoregressiveModel, DiffusionModel, LanguageModel, build_model
@@ -32,7 +31,7 @@ def loss(
 @torch.no_grad()
 def evaluate(
     model: LanguageModel,
-    loaders: dict[str, DataLoader[PackedBatch]],
+    loaders: dict[str, ValidationDataLoader],
 ) -> tuple[float, dict[str, float]]:
     """Weight the combined validation loss by token count across sources."""
     model.eval()

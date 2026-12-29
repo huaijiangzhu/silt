@@ -5,7 +5,6 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
 import torch
-from torch.utils.data import DataLoader, IterableDataset
 
 from silt.data.collator import PackedBatch, collate_packed_batch
 from silt.data.dataset import DocumentDataset
@@ -46,46 +45,36 @@ def create_dataloader(
         raise ValueError("Training stream ended with an incomplete batch")
 
 
-@dataclass
-class _ValidationBatches(IterableDataset[list[torch.Tensor]]):
-    """Start a fresh, finite pass over the same documents for each evaluation."""
+@dataclass(frozen=True)
+class ValidationDataLoader:
+    """Yield a fresh pass of packed batches in document order on each iteration."""
 
     documents: DocumentDataset
     max_targets_per_sample: int
     tokens_per_batch: int
 
-    def __iter__(self) -> Iterator[list[torch.Tensor]]:
-        """Pack complete samples greedily and flush the final partial batch."""
-        batch = []
+    def __post_init__(self) -> None:
+        """Require enough space for a complete sample."""
+        if not 0 < self.max_targets_per_sample <= self.tokens_per_batch:
+            raise ValueError("Validation samples must fit the batch budget")
+
+    def __iter__(self) -> Iterator[PackedBatch]:
+        """Group complete samples greedily and preserve the final partial batch."""
+        samples = []
         remaining = self.tokens_per_batch
         for sample in split_into_samples(self.documents, self.max_targets_per_sample):
             targets = len(sample) - 1
             if targets > remaining:
-                yield batch
-                batch = []
+                yield collate_packed_batch(samples)
+                samples = []
                 remaining = self.tokens_per_batch
-            batch.append(sample)
+
+            samples.append(sample)
             remaining -= targets
-            if not remaining:
-                yield batch
-                batch = []
+            if remaining == 0:
+                yield collate_packed_batch(samples)
+                samples = []
                 remaining = self.tokens_per_batch
-        if batch:
-            yield batch
 
-
-def create_validation_dataloader(
-    documents: DocumentDataset,
-    *,
-    max_targets_per_sample: int,
-    tokens_per_batch: int,
-) -> DataLoader[PackedBatch]:
-    """Stream validation in snapshot order without precomputing token lengths."""
-    if not 0 < max_targets_per_sample <= tokens_per_batch:
-        raise ValueError("Validation samples must fit the batch budget")
-    return DataLoader(
-        _ValidationBatches(documents, max_targets_per_sample, tokens_per_batch),
-        batch_size=None,
-        collate_fn=collate_packed_batch,
-        generator=torch.Generator(),
-    )
+        if samples:
+            yield collate_packed_batch(samples)
