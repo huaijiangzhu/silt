@@ -32,10 +32,13 @@ Use target tokens for warmup, evaluation intervals and the training budget.
 Both presets evaluate every 10 million targets and at the final update.
 Adjust `eval_interval_tokens` for shorter runs.
 
-`predefined_splits` maps a training label to its validation and test labels
-in the same Lance snapshot. Keep this mapping in custom presets when using
-`--source all`. Only selected datasets need their held-out rows present.
-`validation_fraction` applies to sources without a mapping.
+The `split` policy is independent of the training seed. The presets use
+`predefined` with a seeded `random` policy for rows with no published label.
+Omit `split.unassigned` to require a published label on every selected row.
+For a fresh holdout set `split` to
+`{"type": "random", "validation_fraction": 0.05, "seed": 42}`.
+This draws from eligible training rows and leaves the published validation
+and test sets unused. Pin the snapshot and source selection for comparisons.
 
 Set `model.type` to `autoregressive` or `mixed_block_diffusion`.
 Use `configs/mixed_block_diffusion.json` for mixed training. Set

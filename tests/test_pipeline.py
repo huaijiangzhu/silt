@@ -72,7 +72,7 @@ class TrainingDataTest(unittest.TestCase):
                 TINY_CONFIG_PATH.read_bytes()
             ).model_dump()
             base.update(
-                validation_fraction=0.2,
+                split={**base["split"], "validation_fraction": 0.2},
                 token_mixture={"a": 3, "b": 7},
                 tokens_per_batch=64,
             )

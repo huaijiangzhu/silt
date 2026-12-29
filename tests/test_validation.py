@@ -1,4 +1,4 @@
-"""Exercise predefined splits without fitting a tokenizer on held-out text."""
+"""Exercise split policies across sources and through the training pipeline."""
 
 import json
 import unittest
@@ -9,100 +9,110 @@ import lance
 import pyarrow as pa
 import torch
 
-from silt.config import TrainingConfig
-from silt.data.documents import load_document_splits
+from silt.config import PredefinedSplitConfig, RandomSplitConfig, TrainingConfig
 from silt.data.pipeline import load_training_data
+from silt.data.splits import split_documents
 from silt.tokenizers import fit_tokenizer
 from tests import TINY_CONFIG_PATH
 
 
 class ValidationSplitTest(unittest.TestCase):
-    """Check source selection, exact copies and the training boundary."""
+    """Cross-split copies must never reach BPE or training."""
 
     def setUp(self) -> None:
-        """Use different labels so the loader cannot rely on naming conventions."""
-        tmp = TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.path = Path(tmp.name) / "data.lance"
-        preset = json.loads(TINY_CONFIG_PATH.read_bytes())
-        preset["predefined_splits"] = {"chat": {"validation": "dev", "test": "final"}}
-        self.config = TrainingConfig.model_validate(preset)
-        self.write({"chat": ["a", "驗", "a", "測"], "dev": ["驗", "測", "測", "驗"]})
-
-    def write(self, groups: dict[str, list[str]]) -> None:
-        """Add one version of the fixture in row order."""
-        rows = [
-            {"source": name, "text": text}
-            for name, texts in groups.items()
-            for text in texts
-        ]
-        mode = "append" if self.path.exists() else "create"
-        lance.write_dataset(pa.Table.from_pylist(rows), str(self.path), mode=mode)
+        """Include duplicates within and across every published partition."""
+        self.rows = pa.table(
+            {
+                "source": ["chat"] * 9,
+                "source_split": ["train"] * 4 + ["validation"] * 4 + ["test"],
+                "text": ["a", "v", "a", "t", "v", "t", "t", "v", "t"],
+            }
+        )
+        self.predefined = PredefinedSplitConfig(type="predefined")
+        self.random = RandomSplitConfig(
+            type="random", seed=42, validation_fraction=0.05
+        )
 
     def test_predefined_split(self) -> None:
-        """Remove every cross-split copy before fitting BPE, preserving other copies."""
-        self.write({"final": ["測"]})
-        self.write({"chat": ["later"], "dev": ["later still"]})
-        for selection in ("chat", ["all"]):
-            data = load_training_data(
-                self.path, version=2, source=selection, config=self.config
-            )
-            self.assertEqual(data.version, 2)
-            self.assertEqual(data.document_counts, {"train": 2, "val": 2})
-            expected = fit_tokenizer(self.config.tokenizer, ["a", "a"])
-            self.assertEqual(data.tokenizer.state_dict(), expected.state_dict())
-            batch = next(data.training_batches)
-            self.assertEqual(batch.tokens_by_source, {"chat": 128})
-            self.assertEqual(batch.target_ids.tolist(), expected.encode("a")[1:] * 64)
-            self.assertEqual(list(data.validation_loaders), ["chat"])
-            for _ in range(2):
-                loader = data.validation_loaders["chat"]
-                targets = torch.cat([b.target_ids for b in loader])
-                self.assertEqual(targets.tolist(), expected.encode("驗")[1:] * 2)
-
-    def test_mixed_sources(self) -> None:
-        """Give random sources their own holdout and respect it across all sources."""
-        self.write({"final": ["測"], "chat": ["b"], "notes": ["b", "c", "驗", "測"]})
-        splits = load_document_splits(
-            self.path, source="all", version=None, config=self.config
-        )
-        self.assertEqual(splits.training, {"chat": ["a", "a"], "notes": ["c"]})
-        self.assertEqual(
-            splits.validation, {"chat": ["驗", "驗"], "notes": ["b", "驗"]}
-        )
-
-    def test_only_selected_sources_need_splits(self) -> None:
-        """A snapshot without the configured test source can still train on notes."""
-        self.write({"notes": ["a", "b"]})
-        data = load_training_data(
-            self.path, source="notes", version=None, config=self.config
-        )
-        self.assertEqual(data.document_counts, {"train": 1, "val": 1})
-        with self.assertRaisesRegex(ValueError, "final"):
-            load_document_splits(
-                self.path, source="chat", version=1, config=self.config
-            )
-
-    def test_reserved_sources(self) -> None:
-        """A validation or test label cannot be passed as a training source."""
-        for source in ("dev", ["chat", "final"]):
-            with (
-                self.subTest(source=source),
-                self.assertRaisesRegex(ValueError, "Held-out"),
-            ):
-                load_document_splits(
-                    self.path, source=source, version=None, config=self.config
+        """Retain duplicate rows within a split and isolate test and validation."""
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "data.lance"
+            lance.write_dataset(self.rows, str(path))
+            lance.write_dataset(self.rows, str(path), mode="append")
+            preset = json.loads(TINY_CONFIG_PATH.read_bytes())
+            for selection in ("chat", ["all"]):
+                config = TrainingConfig.model_validate(
+                    {**preset, "split": self.predefined}
                 )
+                data = load_training_data(
+                    path, version=1, source=selection, config=config
+                )
+                self.assertEqual(data.version, 1)
+                self.assertEqual(data.document_counts, {"train": 2, "val": 2})
+                expected = fit_tokenizer(config.tokenizer, ["a", "a"])
+                self.assertEqual(data.tokenizer.state_dict(), expected.state_dict())
+                batch = next(data.training_batches)
+                self.assertEqual(batch.tokens_by_source, {"chat": 128})
+                self.assertEqual(
+                    batch.target_ids.tolist(), expected.encode("a")[1:] * 64
+                )
+                for _ in range(2):
+                    loader = data.validation_loaders["chat"]
+                    targets = torch.cat([b.target_ids for b in loader])
+                    self.assertEqual(targets.tolist(), expected.encode("v")[1:] * 2)
+
+    def test_predefined_with_unassigned_sources(self) -> None:
+        """Apply the fallback only to unlabeled texts and protect matches globally."""
+        notes = pa.table(
+            {
+                "source": ["notes"] * 5,
+                "source_split": pa.array([None] * 5, type=pa.string()),
+                "text": ["b", "c", "b", "v", "t"],
+            }
+        )
+        rows = pa.concat_tables([self.rows, notes])
+        with self.assertRaisesRegex(ValueError, "source_split"):
+            split_documents(rows, self.predefined)
+        policy = PredefinedSplitConfig(type="predefined", unassigned=self.random)
+        split = split_documents(rows, policy)
+        self.assertEqual(split.training, {"chat": ["a", "a"], "notes": ["c"]})
+        self.assertEqual(split.validation, {"chat": ["v", "v"], "notes": ["b", "b"]})
+
+    def test_one_unassigned_document(self) -> None:
+        """A singleton can train when another source provides validation."""
+        note = pa.table(
+            {
+                "source": ["notes"],
+                "source_split": pa.array([None], type=pa.string()),
+                "text": ["b"],
+            }
+        )
+        policy = PredefinedSplitConfig(type="predefined", unassigned=self.random)
+        split = split_documents(pa.concat_tables([self.rows, note]), policy)
+        self.assertEqual(split.training["notes"], ["b"])
+        self.assertEqual(split.validation, {"chat": ["v", "v"]})
+
+    def test_random_resplit(self) -> None:
+        """A new holdout can only draw from eligible texts, never published holdouts."""
+        extra = pa.table(
+            {
+                "source": ["chat"] * 10,
+                "source_split": ["train"] * 10,
+                "text": list("0123456789"),
+            }
+        )
+        rows = pa.concat_tables([extra, self.rows])
+        first = split_documents(rows, self.random)
+        self.assertEqual(first, split_documents(rows, self.random))
+        other = split_documents(rows, self.random.model_copy(update={"seed": 123}))
+        self.assertNotEqual(first.validation, other.validation)
+        for result in [first, other]:
+            train, val = result.training["chat"], result.validation["chat"]
+            self.assertCountEqual(train + val, [*list("0123456789"), "a", "a"])
+            self.assertTrue(set(train).isdisjoint(val))
 
     def test_empty_after_exclusions(self) -> None:
         """Fail before fitting if filtering empties either side of a split."""
-        self.write({"final": ["測", "驗"]})
-        with self.assertRaisesRegex(ValueError, "No validation"):
-            load_document_splits(
-                self.path, source="chat", version=2, config=self.config
-            )
-        self.write({"dev": ["a", "z"]})
-        with self.assertRaisesRegex(ValueError, "No training"):
-            load_document_splits(
-                self.path, source="chat", version=3, config=self.config
-            )
+        for indices in ([0, 1], [1, 4], [0, 5, 8]):
+            with self.subTest(indices=indices), self.assertRaises(ValueError):
+                split_documents(self.rows.take(indices), self.predefined)

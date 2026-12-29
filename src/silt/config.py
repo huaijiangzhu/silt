@@ -94,12 +94,26 @@ class UnicodeBPEConfig(BaseModel):
     preserve_emoji: StrictBool = False
 
 
-class PredefinedSplit(BaseModel):
-    """Name the held-out Lance sources belonging to a training source."""
+class RandomSplitConfig(BaseModel):
+    """Select a reproducible holdout independently of training randomness."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
+    type: Literal["random"]
+    validation_fraction: float = Field(gt=0, lt=1, strict=True)
+    seed: int = Field(ge=0, lt=2**63, strict=True)
+
+
+class PredefinedSplitConfig(BaseModel):
+    """Use published labels, optionally splitting unlabeled documents separately."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
-    validation: str = Field(min_length=1)
-    test: str = Field(min_length=1)
+    type: Literal["predefined"]
+    unassigned: RandomSplitConfig | None = None
+
+
+SplitConfig = Annotated[
+    PredefinedSplitConfig | RandomSplitConfig, Field(discriminator="type")
+]
 
 
 class TrainingConfig(BaseModel):
@@ -108,8 +122,7 @@ class TrainingConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     tokenizer: UnicodeBPEConfig
     model: ModelConfig
-    validation_fraction: float = Field(gt=0, lt=1)
-    predefined_splits: dict[str, PredefinedSplit] = Field(default_factory=dict)
+    split: SplitConfig
     precision: Literal["fp32", "bf16"]
     max_training_tokens: PositiveInt
     tokens_per_batch: PositiveInt
@@ -126,17 +139,6 @@ class TrainingConfig(BaseModel):
     token_mixture: dict[str, Annotated[float, Field(strict=True, gt=0)]] = Field(
         default_factory=dict
     )
-
-    @model_validator(mode="after")
-    def validate_split_sources(self) -> Self:
-        """Require disjoint source roles, including across different datasets."""
-        names = set()
-        for training, split in self.predefined_splits.items():
-            for name in (training, split.validation, split.test):
-                if not name.strip() or name == "all" or name in names:
-                    raise ValueError(f"Invalid or repeated split source: {name!r}")
-                names.add(name)
-        return self
 
     @model_validator(mode="after")
     def validate_training_settings(self) -> Self:

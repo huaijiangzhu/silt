@@ -27,26 +27,28 @@ class ConfigTest(unittest.TestCase):
             if path != TINY_CONFIG_PATH:
                 self.assertEqual(config.model.type, path.stem)
             values = config.model_dump()
-            with self.assertRaises(ValidationError):
-                TrainingConfig.model_validate({**values, "validation_fraction": 1})
             values["model"]["n_head"] = 3
             with self.assertRaises(ValidationError):
                 TrainingConfig.model_validate(values)
 
-    def test_split_sources(self) -> None:
-        """Reject aliases, overlapping roles and missing labels before opening Lance."""
+    def test_split_policy(self) -> None:
+        """Only random holdouts take a fraction and dedicated seed."""
         preset = json.loads(TINY_CONFIG_PATH.read_text())
-        for values in (
-            {"validation": "v"},
-            {"validation": "v", "test": "v"},
-            {"validation": "a", "test": "t"},
-            {"validation": "v", "test": "all"},
-            {"validation": "", "test": "t"},
+        random = preset["split"]
+        predefined = {"type": "predefined"}
+        for split in (predefined, random, {**predefined, "unassigned": random}):
+            TrainingConfig.model_validate({**preset, "split": split})
+        for split in (
+            {"type": "unknown"},
+            {**predefined, "validation_fraction": 0.1},
+            {**predefined, "unassigned": predefined},
+            {**random, "seed": -1},
+            {**random, "validation_fraction": 0},
+            {**random, "validation_fraction": 1},
+            {"type": "random", "validation_fraction": 0.1},
         ):
-            with self.subTest(values=values), self.assertRaises(ValidationError):
-                TrainingConfig.model_validate(
-                    {**preset, "predefined_splits": {"a": values}}
-                )
+            with self.subTest(split=split), self.assertRaises(ValidationError):
+                TrainingConfig.model_validate({**preset, "split": split})
 
     def test_target_budget(self) -> None:
         """Only shifted AR can predict a target from the last input position."""

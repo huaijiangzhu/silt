@@ -11,9 +11,10 @@ from silt.config import TrainingConfig
 from silt.data.collator import PackedBatch
 from silt.data.dataloader import create_dataloader, create_validation_dataloader
 from silt.data.dataset import DocumentDataset
-from silt.data.documents import load_document_splits
+from silt.data.documents import load_documents
 from silt.data.packing import pack_sequences
 from silt.data.sampler import keep_probabilities, mix_datasets, sample_documents
+from silt.data.splits import split_documents
 from silt.tokenizers import Tokenizer, fit_tokenizer
 
 
@@ -36,7 +37,9 @@ def load_training_data(
     config: TrainingConfig,
 ) -> TrainingData:
     """Split one snapshot and fit BPE before any training documents are sampled."""
-    splits = load_document_splits(path, source=source, version=version, config=config)
+    rows, version = load_documents(path, source=source, version=version)
+    splits = split_documents(rows, config.split)
+    del rows
     training = splits.training
     validation = splits.validation
     train_texts = [text for texts in training.values() for text in texts]
@@ -80,5 +83,5 @@ def load_training_data(
             "train": len(train_texts),
             "val": sum(map(len, validation.values())),
         },
-        version=splits.version,
+        version=version,
     )

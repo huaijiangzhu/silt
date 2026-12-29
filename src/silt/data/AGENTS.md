@@ -8,25 +8,26 @@ batching. Keep local files under the ignored `datasets/` directory. For an
 existing checkout, rename the old root `data/` directory to `datasets/` if the
 destination does not already exist. Use `--data` for another Lance path.
 
-One Lance table, `datasets/documents.lance`, stores `id`, `source`, `timestamp` and
-`text` for all documents. Training defaults to the primary account. Pass
-`--source essay` for one source, `--source essay paper` for several, or
-`--source all` for all training sources. Lance filters by source and loads only
-the selected source labels and texts into memory, in table order.
+One Lance table, `datasets/documents.lance`, stores `id`, `source`, `timestamp`,
+`text` and nullable `source_split`. Store the publisher's original split in
+`source_split` (`train`, `validation`, `test` or null). Keep the same source label
+across partitions. For example, select all three partitions of LCCC-base with
+`--source lccc_base`. Use `--source essay paper` for several sources and
+`--source all` for the whole snapshot.
 
 ## Split and vocabulary
 
-`load_document_splits` reads train, validation and test labels from one Lance
-snapshot. Select the training name, e.g. `--source lccc_base`. For sources in
-`predefined_splits`, use the configured validation rows in snapshot order and
-report loss under the training name. Use test text only to exclude exact copies.
-Reject explicit requests to train on reserved labels and omit them from `all`.
+`documents.py` reads one pinned Lance snapshot. A missing `source_split`
+column means that every document is unassigned. Migrate any legacy split
+labels embedded in source names before training on such tables.
 
-Keep duplicate rows within each split. Across selected sources, exact test
-matches take precedence over validation and validation over training. For the
-remaining sources, hold out 5% of eligible distinct texts by default, rounded
-down with a minimum of one. If a predefined validation set exists and fewer
-than two eligible texts remain, keep those texts for training.
+`splits.py` applies the experiment's [split policy](../../../configs/AGENTS.md).
+Exact test matches take priority over validation, then training. Keep duplicates
+within a split in snapshot order. For random holdouts, sample distinct eligible
+texts across sources with the split seed, rounding down with a minimum of one.
+A lone distinct candidate stays in training if published validation exists.
+Reject empty training or validation sets. Test rows never reach evaluation.
+
 Fit one shared Unicode BPE on the resulting training texts only.
 `DocumentDataset` caches each complete tokenized document with BOS and EOS.
 

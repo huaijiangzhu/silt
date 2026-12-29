@@ -19,6 +19,7 @@ to stop along with what to say.
 
 Prepare a Lance table with `source` and `text` columns at
 `datasets/documents.lance`, or pass `--data` to select another path.
+Use the optional `source_split` column for published [dataset splits](src/silt/data/AGENTS.md#split-and-vocabulary).
 The example uses a source named `essay`. Replace it with a source in your table.
 
 Run these commands from the project root with Python 3.12 and uv. Choose a
