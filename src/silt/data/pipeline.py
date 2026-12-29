@@ -10,13 +10,13 @@ import torch
 from torch.utils.data import DataLoader
 
 from silt.config import MixedBlockDiffusionConfig, TrainingConfig
+from silt.data import ModelBatch
 from silt.data.collator import (
-    DenoisingCollator,
-    ModelBatch,
     build_next_token_batch,
     build_next_token_batches_by_source,
 )
 from silt.data.dataset import DocumentDataset, GroupStream
+from silt.data.diffusion import build_denoising_batch
 from silt.data.packing import PackedBatch, SourceGroup, pack_sequences
 from silt.data.sampler import read_sources_in_order, sample_mixture
 from silt.data.splits import load_document_splits
@@ -112,10 +112,11 @@ def load_training_data(
         build_next_token_batch
     )
     if isinstance(model, MixedBlockDiffusionConfig):
-        training_collator = DenoisingCollator(
+        training_collator = partial(
+            build_denoising_batch,
             mask_id=tokenizer.vocab_size,
             block_sizes=model.training_block_sizes,
-            seed=config.seeds.diffusion_noise,
+            rng=torch.Generator().manual_seed(config.seeds.diffusion_noise),
         )
 
     # Both objectives predict the next token at every position during validation.

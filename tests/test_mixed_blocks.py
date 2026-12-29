@@ -10,7 +10,7 @@ from torch.nn import functional as F
 
 from silt.config import AutoregressiveConfig, MixedBlockDiffusionConfig, TrainingConfig
 from silt.data import DocumentDataset, pack_sequences
-from silt.data.diffusion import prepare_denoising_batch
+from silt.data.diffusion import build_denoising_batch
 from silt.data.diffusion.blocks import pack_mixed_blocks, sample_block_sizes
 from silt.diffusion import denoising_loss
 from silt.inference.diffusion import denoise
@@ -180,8 +180,11 @@ class MixedBlocksTest(unittest.TestCase):
             "silt.data.diffusion.masking.sample_block_sizes",
             return_value=torch.tensor([1, 1]),
         ):
-            prepared = prepare_denoising_batch(
-                batch, model.mask_id, rng, block_sizes=model.config.training_block_sizes
+            prepared = build_denoising_batch(
+                [("test", samples)],
+                mask_id=model.mask_id,
+                rng=rng,
+                block_sizes=model.config.training_block_sizes,
             )
         torch.testing.assert_close(rng.get_state(), before)
         torch.testing.assert_close(prepared.input_ids, batch.input_ids)
@@ -192,13 +195,11 @@ class MixedBlocksTest(unittest.TestCase):
     def test_mixed_objective(self) -> None:
         """EOS is a real target, a padded suffix contributes no loss, and AR stays clean."""
         model = DiffusionModel(config(), vocab_size=264).train()
-        batch = make_test_batch(
-            [
-                torch.tensor([1, 260, 2]),
-                torch.tensor([1, 261, 262, 263, 260, 2]),
-                torch.tensor([1, 261, 2]),
-            ]
-        )
+        samples = [
+            torch.tensor([1, 260, 2]),
+            torch.tensor([1, 261, 262, 263, 260, 2]),
+            torch.tensor([1, 261, 2]),
+        ]
         with (
             patch(
                 "silt.data.diffusion.masking.sample_block_sizes",
@@ -209,14 +210,16 @@ class MixedBlocksTest(unittest.TestCase):
                 return_value=torch.ones(3),
             ) as draw,
         ):
-            prepared = prepare_denoising_batch(
-                batch,
-                model.mask_id,
-                torch.Generator(),
+            prepared = build_denoising_batch(
+                [("test", samples)],
+                mask_id=model.mask_id,
+                rng=torch.Generator(),
                 block_sizes=model.config.training_block_sizes,
             )
         self.assertEqual(draw.call_args.args[0], 3)
-        torch.testing.assert_close(prepared.target_ids, batch.target_ids)
+        torch.testing.assert_close(
+            prepared.target_ids, torch.cat([s[1:] for s in samples])
+        )
         torch.testing.assert_close(prepared.loss_weights, torch.ones(9))
 
     @requires_cuda
@@ -225,7 +228,7 @@ class MixedBlocksTest(unittest.TestCase):
         model = DiffusionModel(config(), vocab_size=264).cuda()
         sample = torch.tensor([1, 260, 261, 262, 263, 2])
         ar_sample = torch.tensor([1, 260, 2])
-        batch = make_test_batch([sample, ar_sample, torch.tensor([1, 2])])
+        samples = [sample, ar_sample, torch.tensor([1, 2])]
         with (
             patch(
                 "silt.data.diffusion.masking.sample_block_sizes",
@@ -237,10 +240,10 @@ class MixedBlocksTest(unittest.TestCase):
             ),
             torch.autocast("cuda", dtype=torch.bfloat16),
         ):
-            prepared = prepare_denoising_batch(
-                batch,
-                model.mask_id,
-                torch.Generator().manual_seed(0),
+            prepared = build_denoising_batch(
+                [("test", samples)],
+                mask_id=model.mask_id,
+                rng=torch.Generator().manual_seed(0),
                 block_sizes=model.config.training_block_sizes,
             )
             actual = denoising_loss(model, prepared.to("cuda", non_blocking=True))
@@ -258,7 +261,7 @@ class MixedBlocksTest(unittest.TestCase):
         with patch.object(model.transformer, "tokens_per_block", 1):
             logits = model(ar_sample[None, :-1])[0]
             expected += F.cross_entropy(logits, ar_sample[1:], reduction="sum")
-        count = batch.target_ids.numel()
+        count = sum(len(s) - 1 for s in samples)
         torch.testing.assert_close(
             actual / count, expected / count, atol=0.02, rtol=0.05
         )

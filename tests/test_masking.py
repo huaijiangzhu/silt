@@ -7,7 +7,7 @@ import torch
 
 from silt.config import MixedBlockDiffusionConfig
 from silt.data.diffusion.masking import (
-    prepare_denoising_batch,
+    build_denoising_batch,
     sample_timestep_mask,
 )
 from silt.tokenizers import SpecialToken
@@ -44,9 +44,10 @@ class MaskingTest(unittest.TestCase):
         )
         bos, eos = SpecialToken.BOS, SpecialToken.EOS
         mask_id = 264
-        batch = make_test_batch(
-            [torch.tensor([bos, 8, eos]), torch.tensor([bos, 10, 11, 12, 13, eos])]
-        )
+        groups = [
+            ("a", [torch.tensor([bos, 8, eos])]),
+            ("b", [torch.tensor([bos, 10, 11, 12, 13, eos])]),
+        ]
         # Seed zero gives draws [0.496, 0.768, 0.088] for the
         # first diffusion block. Only the second token remains visible.
         with (
@@ -59,13 +60,15 @@ class MaskingTest(unittest.TestCase):
                 return_value=torch.tensor([0.5, 1.0]),
             ),
         ):
-            prepared = prepare_denoising_batch(
-                batch,
-                mask_id,
-                torch.Generator().manual_seed(0),
+            prepared = build_denoising_batch(
+                groups,
+                mask_id=mask_id,
+                rng=torch.Generator().manual_seed(0),
                 block_sizes=config.training_block_sizes,
             )
 
+        self.assertEqual(prepared.tokens_by_source, {"a": 2, "b": 5})
+        self.assertEqual(prepared.num_targets, 7)
         shifted = [bos, 8]
         clean_prefix = [bos, 10, 11, 12]
         noisy = [bos, mask_id, 11, mask_id]

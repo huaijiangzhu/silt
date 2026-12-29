@@ -1,16 +1,18 @@
 """Prepare shifted next-token targets and masked blocks for a single forward."""
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Self
 
 import torch
 
+from silt.data.collator import build_next_token_batch
 from silt.data.diffusion.blocks import (
     BlockPacking,
     pack_mixed_blocks,
     sample_block_sizes,
 )
-from silt.data.packing import PackedBatch
+from silt.data.packing import SourceGroup
 
 
 @dataclass(frozen=True)
@@ -59,14 +61,19 @@ def sample_timestep_mask(
     return selected, 1 / mask_probability
 
 
-def prepare_denoising_batch(
-    batch: PackedBatch,
-    mask_id: int,
-    rng: torch.Generator,
+def build_denoising_batch(
+    groups: Iterable[SourceGroup],
     *,
+    mask_id: int,
     block_sizes: tuple[int, ...],
+    rng: torch.Generator,
 ) -> DenoisingBatch:
-    """Score every shifted AR target and only masked targets in larger blocks."""
+    """Choose a block size per sample and build the inputs and targets for one update.
+
+    Width one predicts every next token. Wider blocks predict only masked tokens.
+    Count all original targets by source before masking.
+    """
+    batch = build_next_token_batch(groups)
     count = len(batch.packing.sample_offsets) - 1
     widths = sample_block_sizes(count, block_sizes, rng)
     blocks = pack_mixed_blocks(batch, widths, mask_id)

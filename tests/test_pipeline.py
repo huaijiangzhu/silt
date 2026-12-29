@@ -216,8 +216,8 @@ class TrainingDataTest(unittest.TestCase):
             )
         batches = list(data.validation_batches())
         with patch(
-            "silt.data.collator.prepare_denoising_batch",
-            side_effect=AssertionError("validation must not draw masks"),
+            "silt.data.diffusion.masking.sample_block_sizes",
+            side_effect=AssertionError("validation must not sample block sizes"),
         ):
             for (source, expected), (other, actual) in zip(
                 batches, mixed.validation_batches(), strict=True

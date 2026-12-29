@@ -51,8 +51,9 @@ restarts positions and has its own attention segment.
 `DataLoader` takes `tokens_per_batch // model.context_length` groups at a
 time. `build_next_token_batch` pairs each input with its successor within
 the same sample, then packs the pairs and counts targets by source.
-`DenoisingCollator` applies the sampled widths and noise
-after this step during mixed training. See [mixed block batches](#mixed-block-batches).
+For mixed training, pass `build_denoising_batch` directly to the loader
+with the mask ID, block sizes and noise generator bound in `pipeline.py`.
+See [mixed block batches](#mixed-block-batches).
 
 ## Training mixture
 
@@ -80,7 +81,9 @@ shares. Counts refer to original targets before diffusion masking.
 
 Use one PyTorch worker per loader when prefetching. Each iterable owns
 one ordered stream. Additional workers would duplicate the stream without
-explicit sharding. Construct the iterators and sampling RNGs in the worker.
+explicit sharding. Construct document and source iterators and their RNGs
+in the worker. The mixed collator receives one dedicated generator
+for the entire run.
 Keep loader seeds independent of the model RNG. The consumer submits
 non-blocking transfers on the current CUDA stream.
 
@@ -111,7 +114,9 @@ the first block and exclude it from masking and loss. Never borrow text
 from another sample to fill a tail.
 See [block attention](../models/AGENTS.md#block-diffusion).
 
-`prepare_denoising_batch` in `diffusion/masking.py` draws noise only for real
-diffusion targets. A partial block with one token still uses its sampled
-width. Only width 1 receives AR supervision. Keep the prediction slots,
+`build_denoising_batch` in `diffusion/masking.py` accepts the same groups
+as `build_next_token_batch`. It pairs tokens within each sample before
+sampling widths and draws noise only for real diffusion targets.
+A partial block with one token still uses its sampled width.
+Only width 1 receives AR supervision. Keep the prediction slots,
 labels and weights in identical order. See `tests/test_masking.py`.

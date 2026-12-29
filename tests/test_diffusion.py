@@ -16,7 +16,7 @@ import torch
 
 from silt.checkpoint import load_checkpoint, save_checkpoint
 from silt.config import MixedBlockDiffusionConfig
-from silt.data.diffusion import prepare_denoising_batch
+from silt.data.diffusion import build_denoising_batch
 from silt.diffusion import denoising_loss
 from silt.generate import sample
 from silt.inference.diffusion import denoise
@@ -70,7 +70,7 @@ class DiffusionTest(unittest.TestCase):
     def test_no_masks(self) -> None:
         """An entirely clean minibatch has a differentiable zero loss."""
         model = make_model().cuda()
-        batch = make_test_batch([torch.tensor([1, 260, 2])])
+        samples = [torch.tensor([1, 260, 2])]
         with (
             patch(
                 "silt.data.diffusion.masking.sample_timesteps",
@@ -78,10 +78,10 @@ class DiffusionTest(unittest.TestCase):
             ),
             torch.autocast("cuda", dtype=torch.bfloat16),
         ):
-            prepared = prepare_denoising_batch(
-                batch,
-                model.mask_id,
-                torch.Generator().manual_seed(0),
+            prepared = build_denoising_batch(
+                [("test", samples)],
+                mask_id=model.mask_id,
+                rng=torch.Generator().manual_seed(0),
                 block_sizes=(model.config.tokens_per_block,),
             )
             loss = denoising_loss(model, prepared.to("cuda", non_blocking=True))
