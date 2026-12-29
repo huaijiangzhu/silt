@@ -49,8 +49,9 @@ the next sample as input. Never insert BOS or EOS at a cut. Each sample
 restarts positions and has its own attention segment.
 
 `DataLoader` takes `tokens_per_batch // model.context_length` groups at a
-time. `collate_groups` counts actual targets and shifts each sample
-independently. `DenoisingCollator` applies the sampled widths and noise
+time. `build_next_token_batch` pairs each input with its successor within
+the same sample, then packs the pairs and counts targets by source.
+`DenoisingCollator` applies the sampled widths and noise
 after this step during mixed training. See [mixed block batches](#mixed-block-batches).
 
 ## Training mixture
@@ -94,9 +95,9 @@ With `split_to_fit=False`, cut documents only at the sample limit.
 If the next sample does not fit, end the group early without padding.
 Keep the final partial group and the final partial batch.
 
-When one DataLoader batch spans multiple sources, `collate_by_source`
-collates each run separately for source-level metrics. Both models use
-clean shifted inputs and causal `SequencePacking` with up to `context_length`
+When one DataLoader batch spans multiple sources,
+`build_next_token_batches_by_source` keeps each source separate for metrics.
+Both models use clean shifted inputs and causal `SequencePacking` with up to `context_length`
 targets per sample. Include every target, including EOS, in the NLL.
 The extra position reserved for mixed denoising applies only during training.
 

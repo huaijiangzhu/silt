@@ -6,23 +6,24 @@ import torch
 
 from silt.data import (
     DocumentDataset,
-    collate_groups,
-    collate_packed_batch,
+    build_next_token_batch,
     pack_sequences,
 )
 from silt.tokenizers import SpecialToken, UnicodeBPE
+from tests import make_test_batch
 
 
 class DataLoaderTest(unittest.TestCase):
     """Check collation, batch order and epoch selection."""
 
-    def test_collate_packed_batch(self) -> None:
-        """Check independent shifts, positions and offsets for two different sample lengths."""
+    def test_build_next_token_batch(self) -> None:
+        """Pair tokens within each sample and count all targets from each source."""
         samples = [
             torch.tensor([SpecialToken.BOS, 4, 5, SpecialToken.EOS]),
             torch.tensor([SpecialToken.BOS, 6, SpecialToken.EOS]),
         ]
-        batch = collate_packed_batch(samples)
+        batch = build_next_token_batch([("a", samples[:1]), ("b", samples[1:])])
+        self.assertEqual(batch.tokens_by_source, {"a": 3, "b": 2})
         self.assertEqual(batch.input_ids.tolist(), [1, 4, 5, 1, 6])
         self.assertEqual(batch.target_ids.tolist(), [4, 5, 2, 6, 2])
         self.assertEqual(batch.packing.position_ids.tolist(), [0, 1, 2, 0, 1])
@@ -30,7 +31,7 @@ class DataLoaderTest(unittest.TestCase):
 
     def test_packed_causality(self) -> None:
         """Restart the causal mask at the start of every sample, including singletons."""
-        batch = collate_packed_batch(
+        batch = make_test_batch(
             [torch.tensor([1, 4, 2]), torch.tensor([1, 5, 6, 2]), torch.tensor([1, 2])]
         )
         indices = torch.arange(6)
@@ -77,11 +78,9 @@ class DataLoaderTest(unittest.TestCase):
         second = make_batches()
         for text in ("abc", "def"):
             expected = tokenizer.encode(text)[1:]
+            self.assertEqual(make_test_batch(next(first)).target_ids.tolist(), expected)
             self.assertEqual(
-                collate_packed_batch(next(first)).target_ids.tolist(), expected
-            )
-            self.assertEqual(
-                collate_packed_batch(next(second)).target_ids.tolist(), expected
+                make_test_batch(next(second)).target_ids.tolist(), expected
             )
         self.assertIsNone(next(first, None))
         self.assertIsNone(next(second, None))
@@ -99,7 +98,7 @@ class DataLoaderTest(unittest.TestCase):
             )
             batches = make_batches()
             encode.assert_not_called()
-            self.assertEqual(collate_packed_batch(next(batches)).target_ids.numel(), 4)
+            self.assertEqual(make_test_batch(next(batches)).target_ids.numel(), 4)
             encode.assert_called_once_with("abc")
             self.assertEqual(
                 [sum(len(sample) - 1 for sample in group) for group in batches], [4, 1]
@@ -109,7 +108,7 @@ class DataLoaderTest(unittest.TestCase):
             )
             encode.reset_mock()
             self.assertEqual(
-                collate_packed_batch(next(make_batches())).target_ids.numel(), 4
+                make_test_batch(next(make_batches())).target_ids.numel(), 4
             )
             encode.assert_called_once_with("abc")
 
@@ -119,7 +118,7 @@ class DataLoaderTest(unittest.TestCase):
         packed = pack_sequences(
             docs, context_length=4, max_targets_per_sample=3, split_to_fit=True
         )
-        batch = collate_groups([("a", group) for group in packed])
+        batch = build_next_token_batch([("a", group) for group in packed])
         self.assertEqual(batch.input_ids.tolist(), [1, 4, 1, 5, 6, 7, 8, 9])
         self.assertEqual(batch.target_ids.tolist(), [4, 2, 5, 6, 7, 8, 9, 2])
         self.assertEqual(batch.packing.sample_offsets.tolist(), [0, 2, 4, 7, 8])

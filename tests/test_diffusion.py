@@ -16,7 +16,6 @@ import torch
 
 from silt.checkpoint import load_checkpoint, save_checkpoint
 from silt.config import MixedBlockDiffusionConfig
-from silt.data import collate_packed_batch
 from silt.data.diffusion import prepare_denoising_batch
 from silt.diffusion import denoising_loss
 from silt.generate import sample
@@ -24,7 +23,7 @@ from silt.inference.diffusion import denoise
 from silt.models import DiffusionModel
 from silt.tokenizers import UnicodeBPE
 from silt.train import summed_next_token_nll, train
-from tests import TINY_CONFIG_PATH, requires_cuda, train_test_tokenizer
+from tests import TINY_CONFIG_PATH, make_test_batch, requires_cuda, train_test_tokenizer
 
 
 def make_model(width: int = 4) -> DiffusionModel:
@@ -49,7 +48,7 @@ class DiffusionTest(unittest.TestCase):
         """Match per-sample AR scores and reject leakage from later tokens within a block."""
         model = make_model().cuda()
         samples = [torch.tensor([1, 260, 261, 262, 263, 2]), torch.tensor([1, 261, 2])]
-        batch = collate_packed_batch(samples).to("cuda")
+        batch = make_test_batch(samples).to("cuda")
         with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
             actual = summed_next_token_nll(model, batch)
             logits = model(batch.input_ids, packing=batch.packing)
@@ -71,7 +70,7 @@ class DiffusionTest(unittest.TestCase):
     def test_no_masks(self) -> None:
         """An entirely clean minibatch has a differentiable zero loss."""
         model = make_model().cuda()
-        batch = collate_packed_batch([torch.tensor([1, 260, 2])])
+        batch = make_test_batch([torch.tensor([1, 260, 2])])
         with (
             patch(
                 "silt.data.diffusion.masking.sample_timesteps",

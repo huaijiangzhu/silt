@@ -6,12 +6,12 @@ from unittest.mock import patch
 import torch
 
 from silt.config import MixedBlockDiffusionConfig
-from silt.data import collate_packed_batch
 from silt.data.diffusion.masking import (
     prepare_denoising_batch,
     sample_timestep_mask,
 )
 from silt.tokenizers import SpecialToken
+from tests import make_test_batch
 
 
 class MaskingTest(unittest.TestCase):
@@ -19,7 +19,7 @@ class MaskingTest(unittest.TestCase):
 
     def test_timestep_mask(self) -> None:
         """Compare against independent Bernoulli draws at each sampled time."""
-        batch = collate_packed_batch([torch.tensor([1, 2]), torch.arange(8)])
+        batch = make_test_batch([torch.tensor([1, 2]), torch.arange(8)])
         rng = torch.Generator().manual_seed(71)
         expected = torch.Generator().manual_seed(71)
         for _ in range(20):
@@ -44,7 +44,7 @@ class MaskingTest(unittest.TestCase):
         )
         bos, eos = SpecialToken.BOS, SpecialToken.EOS
         mask_id = 264
-        batch = collate_packed_batch(
+        batch = make_test_batch(
             [torch.tensor([bos, 8, eos]), torch.tensor([bos, 10, 11, 12, 13, eos])]
         )
         # Seed zero gives draws [0.496, 0.768, 0.088] for the

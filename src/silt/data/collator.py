@@ -1,6 +1,7 @@
 """Assemble model inputs from a batch of selected samples."""
 
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import groupby
@@ -14,40 +15,46 @@ from silt.data.packing import PackedBatch, SourceGroup, build_sequence_packing
 type ModelBatch = PackedBatch | DenoisingBatch
 
 
-def collate_packed_batch(
-    samples: list[torch.Tensor], *, tokens_by_source: dict[str, int] | None = None
-) -> PackedBatch:
-    """Shift inside each sample, then concatenate and restart positions at zero."""
-    lengths = torch.tensor([len(s) - 1 for s in samples], dtype=torch.long)
+def build_next_token_batch(groups: Iterable[SourceGroup]) -> PackedBatch:
+    """Pair each input token with the next token in the same sample.
+
+    [BOS, a, b, EOS] gives inputs [BOS, a, b] and targets [a, b, EOS].
+    Positions start at zero in each sample. Attention stays within the sample.
+    The batch records how many targets each source contributed, including EOS.
+    """
+    inputs = []
+    targets = []
+    lengths = []
+    tokens_by_source: Counter[str] = Counter()
+    for source, samples in groups:
+        for sample in samples:
+            inputs.append(sample[:-1])
+            targets.append(sample[1:])
+            num_targets = len(sample) - 1
+            lengths.append(num_targets)
+            tokens_by_source[source] += num_targets
+
     return PackedBatch(
-        torch.cat([s[:-1] for s in samples]),
-        torch.cat([s[1:] for s in samples]),
-        build_sequence_packing(lengths),
-        tokens_by_source or {},
+        input_ids=torch.cat(inputs),
+        target_ids=torch.cat(targets),
+        packing=build_sequence_packing(torch.tensor(lengths, dtype=torch.long)),
+        tokens_by_source=dict(tokens_by_source),
     )
 
 
-def collate_groups(groups: list[SourceGroup]) -> PackedBatch:
-    """Shift all samples, counting actual targets including partial groups."""
-    samples = []
-    counts: Counter[str] = Counter()
-    for source, group in groups:
-        samples.extend(group)
-        counts[source] += sum(len(sample) - 1 for sample in group)
-    return collate_packed_batch(samples, tokens_by_source=dict(counts))
-
-
-def collate_by_source(groups: list[SourceGroup]) -> list[tuple[str, PackedBatch]]:
-    """Return clean next-token batches, keeping adjacent sources separate."""
+def build_next_token_batches_by_source(
+    groups: list[SourceGroup],
+) -> list[tuple[str, PackedBatch]]:
+    """Build a separate next-token batch whenever the source changes."""
     return [
-        (name, collate_groups(list(run)))
-        for name, run in groupby(groups, key=itemgetter(0))
+        (source, build_next_token_batch(source_groups))
+        for source, source_groups in groupby(groups, key=itemgetter(0))
     ]
 
 
 @dataclass(frozen=True)
 class DenoisingCollator:
-    """Add sampled block widths and noise to the shifted targets."""
+    """Sample a block width for each sample and mask targets in blocks wider than one."""
 
     mask_id: int
     block_sizes: tuple[int, ...]
@@ -59,9 +66,9 @@ class DenoisingCollator:
         return torch.Generator().manual_seed(self.seed)
 
     def __call__(self, groups: list[SourceGroup]) -> DenoisingBatch:
-        """Select noisy targets only after counting every original target."""
+        """Keep the target counts from the next-token batch before masking."""
         return prepare_denoising_batch(
-            collate_groups(groups),
+            build_next_token_batch(groups),
             self.mask_id,
             self.noise_rng,
             block_sizes=self.block_sizes,

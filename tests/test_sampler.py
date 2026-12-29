@@ -11,7 +11,7 @@ from torch.utils.data import DataLoader
 from silt.data import (
     DocumentDataset,
     GroupStream,
-    collate_groups,
+    build_next_token_batch,
     mix_datasets,
     pack_sequences,
     sample_documents,
@@ -97,7 +97,7 @@ class SamplingTest(unittest.TestCase):
                 num_groups=512 * 8,
             ),
         )
-        loader = DataLoader(dataset, batch_size=8, collate_fn=collate_groups)
+        loader = DataLoader(dataset, batch_size=8, collate_fn=build_next_token_batch)
         counts = Counter()
         mixed = False
         for batch in loader:

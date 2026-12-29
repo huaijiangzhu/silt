@@ -13,15 +13,12 @@ from silt.config import MixedBlockDiffusionConfig, TrainingConfig
 from silt.data.collator import (
     DenoisingCollator,
     ModelBatch,
-    collate_by_source,
-    collate_groups,
+    build_next_token_batch,
+    build_next_token_batches_by_source,
 )
 from silt.data.dataset import DocumentDataset, GroupStream
 from silt.data.packing import PackedBatch, SourceGroup, pack_sequences
-from silt.data.sampler import (
-    read_sources_in_order,
-    sample_mixture,
-)
+from silt.data.sampler import read_sources_in_order, sample_mixture
 from silt.data.splits import load_document_splits
 from silt.tokenizers import Tokenizer, load_tokenizer
 
@@ -111,7 +108,9 @@ def load_training_data(
             num_groups=config.training_steps * groups_per_batch,
         )
     )
-    training_collator: Callable[[list[SourceGroup]], ModelBatch] = collate_groups
+    training_collator: Callable[[list[SourceGroup]], ModelBatch] = (
+        build_next_token_batch
+    )
     if isinstance(model, MixedBlockDiffusionConfig):
         training_collator = DenoisingCollator(
             mask_id=tokenizer.vocab_size,
@@ -138,7 +137,7 @@ def load_training_data(
             training, collate_fn=training_collator, persistent=False
         ),
         validation_loader=make_loader(
-            validation, collate_fn=collate_by_source, persistent=True
+            validation, collate_fn=build_next_token_batches_by_source, persistent=True
         ),
         document_counts={
             "train": sum(map(len, splits.training.values())),

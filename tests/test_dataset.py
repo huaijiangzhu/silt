@@ -10,10 +10,11 @@ import pyarrow as pa
 import torch
 
 from silt.config import RandomSplitConfig
-from silt.data import DocumentDataset, collate_packed_batch, pack_sequences
+from silt.data import DocumentDataset, pack_sequences
 from silt.data.documents import load_documents
 from silt.data.splits import split_documents
 from silt.tokenizers import SpecialToken, UnicodeBPE
+from tests import make_test_batch
 
 
 class DocumentDatasetTest(unittest.TestCase):
@@ -86,7 +87,7 @@ class DocumentDatasetTest(unittest.TestCase):
                 split_to_fit=False,
             )
             for group in groups:
-                batch = collate_packed_batch(group)
+                batch = make_test_batch(group)
                 self.assertLessEqual(
                     batch.packing.sample_offsets.diff().max().item(), 2
                 )
