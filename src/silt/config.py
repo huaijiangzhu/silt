@@ -13,6 +13,7 @@ from pydantic import (
     model_validator,
 )
 
+Seed = Annotated[int, Field(ge=0, lt=2**63, strict=True)]
 BlockSize = Annotated[int, Field(strict=True, gt=0)]
 
 
@@ -51,7 +52,7 @@ class AutoregressiveConfig(TransformerConfig):
 
 
 class MixedBlockDiffusionConfig(TransformerConfig, frozen=True):
-    """Train at sampled widths and validate and generate at one denoising width."""
+    """Train at sampled widths, score causal prefixes and denoise at one generation width."""
 
     type: Literal["mixed_block_diffusion"] = "mixed_block_diffusion"
     noise_type: Literal["masked"] = "masked"
@@ -101,7 +102,7 @@ class RandomSplitConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
     type: Literal["random"]
     validation_fraction: float = Field(gt=0, lt=1, strict=True)
-    seed: int = Field(ge=0, lt=2**63, strict=True)
+    seed: Seed
 
 
 class PredefinedSplitConfig(BaseModel):
@@ -125,6 +126,42 @@ class TokenizerTrainingConfig(BaseModel):
     split: SplitConfig
 
 
+class AllDocumentsConfig(BaseModel, frozen=True, extra="forbid"):
+    """Keep every training row, including copies of the same text."""
+
+    type: Literal["all"] = "all"
+
+
+class DuplicateDownsamplingConfig(BaseModel, frozen=True, extra="forbid"):
+    """Discount exact copies within one training source."""
+
+    type: Literal["downsample_duplicates"] = "downsample_duplicates"
+    exponent: float = Field(gt=0, le=1, strict=True)
+
+
+SelectionPolicy = Annotated[
+    AllDocumentsConfig | DuplicateDownsamplingConfig, Field(discriminator="type")
+]
+
+
+class DocumentSelectionConfig(BaseModel, frozen=True, extra="forbid"):
+    """Choose rows within each source independently of its target token share."""
+
+    default: SelectionPolicy
+    by_source: dict[str, SelectionPolicy] = Field(default_factory=dict)
+
+
+class TrainingSeeds(BaseModel):
+    """Set reproducible random streams independently of the data split."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    model: Seed
+    data_loader: Seed
+    source_selection: Seed
+    document_order: Seed
+    diffusion_noise: Seed
+
+
 class TrainingConfig(BaseModel):
     """Validate the model, data split, optimizer and schedule together."""
 
@@ -134,8 +171,8 @@ class TrainingConfig(BaseModel):
     split: SplitConfig
     precision: Literal["fp32", "bf16"]
     max_training_tokens: PositiveInt
-    tokens_per_batch: PositiveInt
-    seed: int = Field(ge=0, lt=2**63)
+    tokens_per_batch: int = Field(gt=0, strict=True)
+    seeds: TrainingSeeds
     learning_rate: PositiveFloat
     min_learning_rate: float = Field(ge=0)
     weight_decay: float = Field(ge=0)
@@ -144,18 +181,20 @@ class TrainingConfig(BaseModel):
     eval_interval_tokens: PositiveInt
     max_grad_norm: PositiveFloat
     num_threads: PositiveInt
-    frequency_exponent: float = Field(default=0, ge=0, le=1)
+    prefetch_depth: int = Field(ge=0, strict=True)
+    document_selection: DocumentSelectionConfig
     token_mixture: dict[str, Annotated[float, Field(strict=True, gt=0)]] = Field(
         default_factory=dict
     )
 
+    @property
+    def training_steps(self) -> int:
+        """Include the full batch that reaches or crosses the target budget."""
+        return (self.max_training_tokens - 1) // self.tokens_per_batch + 1
+
     @model_validator(mode="after")
-    def validate_training_settings(self) -> Self:
-        """Require whole contexts per batch and a nonincreasing cosine decay."""
-        if self.tokens_per_batch % self.model.context_length:
-            raise ValueError(
-                "tokens_per_batch must be a multiple of model.context_length"
-            )
+    def validate_learning_rates(self) -> Self:
+        """Keep the cosine decay nonincreasing."""
         if self.min_learning_rate > self.learning_rate:
             raise ValueError("min_learning_rate exceeds learning_rate")
         return self

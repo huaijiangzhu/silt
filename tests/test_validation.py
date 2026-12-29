@@ -43,6 +43,7 @@ class ValidationSplitTest(unittest.TestCase):
             expected = UnicodeBPE(["a"], [])
             save_tokenizer(expected, Path(tmp) / "tokenizer.json")
             preset["tokenizer"] = tmp
+            preset["prefetch_depth"] = 0
             for selection in ("chat", ["all"]):
                 config = TrainingConfig.model_validate(
                     {**preset, "split": self.predefined}
@@ -53,14 +54,19 @@ class ValidationSplitTest(unittest.TestCase):
                 self.assertEqual(data.version, 1)
                 self.assertEqual(data.document_counts, {"train": 2, "val": 2})
                 self.assertEqual(data.tokenizer.state_dict(), expected.state_dict())
-                batch = next(data.training_batches)
+                batch = next(data.training_batches())
                 self.assertEqual(batch.tokens_by_source, {"chat": 128})
                 self.assertEqual(
                     batch.target_ids.tolist(), expected.encode("a")[1:] * 64
                 )
                 for _ in range(2):
-                    loader = data.validation_loaders["chat"]
-                    targets = torch.cat([b.target_ids for b in loader])
+                    targets = torch.cat(
+                        [
+                            b.target_ids
+                            for source, b in data.validation_batches()
+                            if source == "chat"
+                        ]
+                    )
                     self.assertEqual(targets.tolist(), expected.encode("v")[1:] * 2)
 
     def test_predefined_with_unassigned_sources(self) -> None:

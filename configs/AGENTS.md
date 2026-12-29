@@ -26,19 +26,50 @@ See [sampling](../src/silt/data/AGENTS.md) and
 
 `token_mixture` sets the expected share of training targets per source.
 Normalize positive relative weights over selected sources with training data.
-Each unspecified source gets weight 1. Use `frequency_exponent` for duplicate
-downsampling within each source.
+Each unspecified source gets weight 1.
 
-Each source supplies `model.context_length` targets at a time. Set
-`tokens_per_batch` to a positive multiple of `model.context_length`.
+`document_selection` chooses which rows are eligible within each training
+source. Both presets default to `{"type":"downsample_duplicates","exponent":0.5}`.
+Replace that rule with `{"type":"all"}` for a full shuffle without counting
+duplicates. Set `by_source` to override specific sources. For example, to
+discount copies only in one source, use the following selection.
+
+```json
+{
+  "default": {"type": "all"},
+  "by_source": {
+    "chat": {"type": "downsample_duplicates", "exponent": 0.5}
+  }
+}
+```
+
+The exponent must be in (0, 1]. Validation always visits all held-out rows
+in source order.
+
+Set `tokens_per_batch` to any positive integer. Each update draws that many
+target tokens across sources in one multinomial draw using `token_mixture`.
+Individual counts fluctuate and can be zero. Changing `model.context_length`
+preserves the allocation and only changes sample boundaries.
 `model.context_length` limits the size of an independent attention segment.
 At context length 256 each sample can have 256 targets for pure AR and 255
 for mixed diffusion, which includes BOS or a carry token in the first block.
 Use target tokens for warmup, evaluation intervals and the training budget.
+`prefetch_depth` sets the PyTorch DataLoader's `prefetch_factor` with one
+spawned worker per loader. Both presets use 2. Set it to 0 for synchronous
+loading in the training process. Only the validation worker persists across
+passes. `num_threads` controls PyTorch CPU operations in the training process.
+
 Both presets evaluate every 10 million targets and at the final update.
 Adjust `eval_interval_tokens` for shorter runs.
 
-The `split` policy is independent of the training seed. The presets use
+The `seeds` object names the model, DataLoader, source selection, document
+order and diffusion noise streams. Both presets share the same values so
+you can switch objectives without changing the data seeds. Only mixed
+training reads `diffusion_noise`. Derive each source's document seed from
+`document_order` and its UTF-8 name. Adding another source can change the
+mixture without renumbering the original document streams.
+
+The `split` policy is independent of the training seeds. The presets use
 `predefined` with a seeded `random` policy for rows with no published label.
 Omit `split.unassigned` to require a published label on every selected row.
 For a fresh holdout set `split` to
@@ -51,7 +82,7 @@ Use `configs/mixed_block_diffusion.json` for mixed training. Set
 `training_block_sizes` to a nonempty list of distinct positive integers
 that divide `context_length`. Width 1 selects next-token prediction.
 Choose a width above 1 from the same list for `tokens_per_block`, the
-validation and generation width. A list with one width trains at that
-fixed size. Diffusion settings are immutable after parsing.
+generation width. Validation always scores next-token predictions. A list
+with one width trains at that fixed size. Diffusion settings are immutable after parsing.
 
 See [masking and loss](../src/silt/AGENTS.md#mixed-block-diffusion).

@@ -5,7 +5,9 @@ Keep causal prediction in `autoregressive.py` and block denoising in
 a `Transformer` and the LM head. Use `LanguageModel` for type annotations that
 accept either model. Build models with the fitted tokenizer vocabulary size.
 The shared Transformer consumes embeddings in [B, S, D] or [T, D] layout.
-Use `DiffusionModel.compute_hidden_states` to substitute the input-only mask embedding.
+Use `DiffusionModel.compute_hidden_states` to substitute the input-only mask embedding
+for denoising. During validation both models receive `SequencePacking` and
+use the token embedding directly with causal attention.
 
 Apply RMSNorm before attention, before the MLP and after the last block.
 Each site learns its own scale and uses a fixed epsilon of `1e-5` across

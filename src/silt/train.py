@@ -5,6 +5,8 @@ import math
 import os
 import time
 from collections import Counter
+from itertools import groupby
+from operator import itemgetter
 from pathlib import Path
 
 import torch
@@ -12,43 +14,48 @@ from torch.nn import functional as F
 
 from silt.checkpoint import CheckpointManager
 from silt.config import TrainingConfig
-from silt.data import PackedBatch, ValidationDataLoader
-from silt.data.pipeline import load_training_data
+from silt.data import ModelBatch, PackedBatch
+from silt.data.diffusion import DenoisingBatch
+from silt.data.pipeline import TrainingData, load_training_data
 from silt.diffusion import denoising_loss
-from silt.models import AutoregressiveModel, DiffusionModel, LanguageModel, build_model
+from silt.models import DiffusionModel, LanguageModel, build_model
 
 
-def loss(
-    model: AutoregressiveModel, batch: PackedBatch, reduction: str = "mean"
-) -> torch.Tensor:
-    """Compute loss on exactly the targets present in this packed batch."""
-    if isinstance(model, DiffusionModel):
-        raise TypeError("Next-token loss requires causal attention")
+def summed_next_token_nll(model: LanguageModel, batch: PackedBatch) -> torch.Tensor:
+    """Score every target, including EOS, using only its causal prefix."""
     logits = model(batch.input_ids, packing=batch.packing)
-    return F.cross_entropy(logits, batch.target_ids, reduction=reduction)
+    return F.cross_entropy(logits, batch.target_ids, reduction="sum")
+
+
+def summed_loss(model: LanguageModel, batch: ModelBatch) -> torch.Tensor:
+    """Sum losses before normalizing by the number of original targets."""
+    if isinstance(model, DiffusionModel) and isinstance(batch, DenoisingBatch):
+        return denoising_loss(model, batch)
+    if isinstance(batch, PackedBatch):
+        return summed_next_token_nll(model, batch)
+    raise TypeError("Batch does not match the model objective")
 
 
 @torch.no_grad()
 def evaluate(
     model: LanguageModel,
-    loaders: dict[str, ValidationDataLoader],
+    data: TrainingData,
 ) -> tuple[float, dict[str, float]]:
-    """Weight the combined validation loss by token count across sources."""
+    """Return token-weighted autoregressive NLL overall and per source."""
     model.eval()
-    # Keep validation masks fixed across checkpoints.
-    rng = torch.Generator().manual_seed(0)
     total, count = 0.0, 0
     by_source = {}
-    for source, loader in loaders.items():
-        subtotal, size = 0.0, 0
-        for batch in loader:
-            if isinstance(model, DiffusionModel):
-                subtotal += denoising_loss(model, batch, rng).item()
-            else:
-                subtotal += loss(model, batch.to("cuda"), "sum").item()
-            size += batch.target_ids.numel()
-        by_source[source] = subtotal / size
-        total += subtotal
+    for source, batches in groupby(data.validation_batches(), key=itemgetter(0)):
+        subtotal = torch.zeros((), device="cuda", dtype=torch.float64)
+        size = 0
+        for _, batch in batches:
+            subtotal += summed_next_token_nll(
+                model, batch.to("cuda", non_blocking=True)
+            )
+            size += batch.num_targets
+        source_loss = subtotal.item()
+        by_source[source] = source_loss / size
+        total += source_loss
         count += size
     return total / count, by_source
 
@@ -71,7 +78,7 @@ def train(args: argparse.Namespace) -> None:
         raise ValueError(
             "CUDA FlexAttention training requires at least 16 channels per head"
         )
-    torch.manual_seed(config.seed)
+    torch.manual_seed(config.seeds.model)
     torch.set_num_threads(config.num_threads)
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise RuntimeError("Packed training requires a CUDA GPU with BF16 support.")
@@ -110,7 +117,6 @@ def train(args: argparse.Namespace) -> None:
         lr=config.learning_rate,
         betas=config.betas,
     )
-    noise_rng = torch.Generator().manual_seed(config.seed + 3)
     best = float("inf")
     tokens_seen = 0
     tokens_by_source: Counter[str] = Counter()
@@ -118,8 +124,8 @@ def train(args: argparse.Namespace) -> None:
     start = interval_start = time.monotonic()
     total = torch.zeros((), device="cuda")
     count = 0
-    for step, batch in enumerate(data.training_batches, 1):
-        n = batch.target_ids.numel()
+    for step, batch in enumerate(data.training_batches(), 1):
+        n = batch.num_targets
         tokens_seen += n
         tokens_by_source.update(batch.tokens_by_source)
         lr = learning_rate(config, tokens_seen)
@@ -128,22 +134,18 @@ def train(args: argparse.Namespace) -> None:
         model.train()
         optimizer.zero_grad(set_to_none=True)
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            if isinstance(model, DiffusionModel):
-                objective = denoising_loss(model, batch, noise_rng) / n
-            else:
-                objective = loss(model, batch.to("cuda"))
+            objective = summed_loss(model, batch.to("cuda", non_blocking=True)) / n
         objective.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), config.max_grad_norm)
         optimizer.step()
 
         total += objective.detach() * n
         count += n
-        finished = tokens_seen >= config.max_training_tokens
-        if tokens_seen >= next_eval or finished:
+        if tokens_seen >= next_eval or step == config.training_steps:
             train_loss = total.item() / count
             elapsed = time.monotonic() - interval_start
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                val, by_source = evaluate(model, data.validation_loaders)
+                val, by_source = evaluate(model, data)
             record = {
                 "step": step,
                 "tokens_seen": tokens_seen,
@@ -151,6 +153,7 @@ def train(args: argparse.Namespace) -> None:
                 "tokens_per_second": count / elapsed,
                 "train_loss": train_loss,
                 "val_loss": val,
+                "val_perplexity": math.exp(val),
                 "val_loss_by_source": by_source,
                 "lr": lr,
                 "seconds": time.monotonic() - start,
@@ -158,8 +161,7 @@ def train(args: argparse.Namespace) -> None:
             }
             if isinstance(model, DiffusionModel):
                 record["objective"] = model.config.type
-            else:
-                record["val_perplexity"] = math.exp(val)
+
             checkpoints.log_metrics(record)
             if val < best:
                 checkpoints.save_model(model, name="best", step=step)
@@ -170,13 +172,11 @@ def train(args: argparse.Namespace) -> None:
             next_eval = (
                 tokens_seen // config.eval_interval_tokens + 1
             ) * config.eval_interval_tokens
-        if finished:
-            break
 
     checkpoints.save_model(model, name="last", step=step)
     restored = checkpoints.load_model()
     with torch.autocast("cuda", dtype=torch.bfloat16):
-        score, _ = evaluate(restored.cuda(), data.validation_loaders)
+        score, _ = evaluate(restored.cuda(), data)
     if not math.isclose(best, score, rel_tol=1e-4):
         raise RuntimeError("Validation loss changed on reload")
     print("Reload verified", score, flush=True)

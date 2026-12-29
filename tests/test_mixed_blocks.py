@@ -9,14 +9,14 @@ from pydantic import ValidationError
 from torch.nn import functional as F
 
 from silt.config import AutoregressiveConfig, MixedBlockDiffusionConfig, TrainingConfig
-from silt.data import DocumentDataset, collate_packed_batch, split_into_samples
-from silt.data.diffusion import prepare_denoising_batch
+from silt.data import SampleReader, tokenize_documents
+from silt.data.diffusion import build_denoising_batch
 from silt.data.diffusion.blocks import pack_mixed_blocks, sample_block_sizes
 from silt.diffusion import denoising_loss
 from silt.inference.diffusion import denoise
 from silt.models import AutoregressiveModel, DiffusionModel
 from silt.tokenizers import SpecialToken, UnicodeBPE
-from tests import requires_cuda
+from tests import make_test_batch, requires_cuda
 
 
 def config(width: int = 4) -> MixedBlockDiffusionConfig:
@@ -55,7 +55,7 @@ class MixedBlocksTest(unittest.TestCase):
 
     def test_visible_keys(self) -> None:
         """Mix two AR queries with [A, A′, B′] from a different sample."""
-        batch = collate_packed_batch(
+        batch = make_test_batch(
             [torch.tensor([1, 5, 2]), torch.tensor([1, 4, 5, 6, 7, 2])]
         )
         blocks = pack_mixed_blocks(batch, torch.tensor([1, 4]), 264)
@@ -81,13 +81,13 @@ class MixedBlocksTest(unittest.TestCase):
         settings = config()
         tokenizer = UnicodeBPE(list("abc"), [])
         text = "abc" * 10
-        samples = list(
-            split_into_samples(
-                DocumentDataset([text], tokenizer), settings.max_targets_per_sample
-            )
+        reader = SampleReader(
+            tokenize_documents([text], tokenizer),
+            max_targets_per_sample=settings.max_targets_per_sample,
         )
+        samples = reader.read_samples(31, split_to_fit=True)
         self.assertEqual([len(sample) for sample in samples], [16, 16, 2])
-        batch = collate_packed_batch(samples)
+        batch = make_test_batch(samples)
         self.assertEqual(batch.target_ids.tolist(), tokenizer.encode(text)[1:])
         self.assertEqual(batch.target_ids.tolist().count(SpecialToken.EOS), 1)
         for width in (4, 8):
@@ -115,7 +115,7 @@ class MixedBlocksTest(unittest.TestCase):
             torch.tensor([1, 2]),
         ]
         widths = torch.tensor([1, 4, 8, 8])
-        batch = collate_packed_batch(samples)
+        batch = make_test_batch(samples)
         blocks = pack_mixed_blocks(batch, widths, model.mask_id)
         self.assertEqual(blocks.diffusion_lengths.tolist(), [3, 2, 7, 8, 1])
         scores = torch.arange(len(batch.target_ids)) % 2 == 0
@@ -171,17 +171,20 @@ class MixedBlocksTest(unittest.TestCase):
         """Use shifted clean inputs even for a continuation and an EOS-only tail."""
         model = DiffusionModel(config(), vocab_size=264)
         samples = [torch.tensor([260, 261, 262, 2]), torch.tensor([1, 2])]
-        batch = collate_packed_batch(samples)
-        rng = torch.Generator()
-        before = rng.get_state()
+        batch = make_test_batch(samples)
+        before = torch.get_rng_state()
         with patch(
             "silt.data.diffusion.masking.sample_block_sizes",
             return_value=torch.tensor([1, 1]),
         ):
-            prepared = prepare_denoising_batch(
-                model.config, batch, model.mask_id, rng, training=True
+            prepared = build_denoising_batch(
+                batch,
+                batch_index=0,
+                mask_id=model.mask_id,
+                seed=0,
+                block_sizes=model.config.training_block_sizes,
             )
-        torch.testing.assert_close(rng.get_state(), before)
+        torch.testing.assert_close(torch.get_rng_state(), before)
         torch.testing.assert_close(prepared.input_ids, batch.input_ids)
         torch.testing.assert_close(prepared.target_ids, batch.target_ids)
         torch.testing.assert_close(prepared.prediction_slots, torch.arange(4))
@@ -190,13 +193,11 @@ class MixedBlocksTest(unittest.TestCase):
     def test_mixed_objective(self) -> None:
         """EOS is a real target, a padded suffix contributes no loss, and AR stays clean."""
         model = DiffusionModel(config(), vocab_size=264).train()
-        batch = collate_packed_batch(
-            [
-                torch.tensor([1, 260, 2]),
-                torch.tensor([1, 261, 262, 263, 260, 2]),
-                torch.tensor([1, 261, 2]),
-            ]
-        )
+        samples = [
+            torch.tensor([1, 260, 2]),
+            torch.tensor([1, 261, 262, 263, 260, 2]),
+            torch.tensor([1, 261, 2]),
+        ]
         with (
             patch(
                 "silt.data.diffusion.masking.sample_block_sizes",
@@ -207,11 +208,17 @@ class MixedBlocksTest(unittest.TestCase):
                 return_value=torch.ones(3),
             ) as draw,
         ):
-            prepared = prepare_denoising_batch(
-                model.config, batch, model.mask_id, torch.Generator(), training=True
+            prepared = build_denoising_batch(
+                make_test_batch(samples),
+                batch_index=0,
+                mask_id=model.mask_id,
+                seed=0,
+                block_sizes=model.config.training_block_sizes,
             )
         self.assertEqual(draw.call_args.args[0], 3)
-        torch.testing.assert_close(prepared.target_ids, batch.target_ids)
+        torch.testing.assert_close(
+            prepared.target_ids, torch.cat([s[1:] for s in samples])
+        )
         torch.testing.assert_close(prepared.loss_weights, torch.ones(9))
 
     @requires_cuda
@@ -220,7 +227,7 @@ class MixedBlocksTest(unittest.TestCase):
         model = DiffusionModel(config(), vocab_size=264).cuda()
         sample = torch.tensor([1, 260, 261, 262, 263, 2])
         ar_sample = torch.tensor([1, 260, 2])
-        batch = collate_packed_batch([sample, ar_sample, torch.tensor([1, 2])])
+        samples = [sample, ar_sample, torch.tensor([1, 2])]
         with (
             patch(
                 "silt.data.diffusion.masking.sample_block_sizes",
@@ -232,7 +239,14 @@ class MixedBlocksTest(unittest.TestCase):
             ),
             torch.autocast("cuda", dtype=torch.bfloat16),
         ):
-            actual = denoising_loss(model, batch, torch.Generator().manual_seed(0))
+            prepared = build_denoising_batch(
+                make_test_batch(samples),
+                batch_index=0,
+                mask_id=model.mask_id,
+                seed=0,
+                block_sizes=model.config.training_block_sizes,
+            )
+            actual = denoising_loss(model, prepared.to("cuda", non_blocking=True))
 
         # The first block reveals only 261. Its two masked targets have
         # weight two. The next block predicts 263 and EOS at weight one.
@@ -247,7 +261,7 @@ class MixedBlocksTest(unittest.TestCase):
         with patch.object(model.transformer, "tokens_per_block", 1):
             logits = model(ar_sample[None, :-1])[0]
             expected += F.cross_entropy(logits, ar_sample[1:], reduction="sum")
-        count = batch.target_ids.numel()
+        count = sum(len(s) - 1 for s in samples)
         torch.testing.assert_close(
             actual / count, expected / count, atol=0.02, rtol=0.05
         )
@@ -262,13 +276,6 @@ class MixedBlocksTest(unittest.TestCase):
     def test_generation_width(self) -> None:
         """Only training samples widths. Generation keeps BOS outside its output."""
         model = DiffusionModel(config(), vocab_size=264).eval()
-        batch = collate_packed_batch([torch.tensor([1, 260, 261, 2])])
-        with patch("silt.data.diffusion.masking.sample_block_sizes") as draw:
-            prepared = prepare_denoising_batch(
-                model.config, batch, model.mask_id, torch.Generator(), training=False
-            )
-            draw.assert_not_called()
-        self.assertEqual(len(prepared.input_ids), model.config.tokens_per_block)
         sizes = []
         model.transformer.register_forward_pre_hook(
             lambda module, args: sizes.append(args[0].shape[1])

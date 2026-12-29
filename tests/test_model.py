@@ -8,11 +8,10 @@ from safetensors.torch import load_file
 from benchmarks.attention import check_parity
 from silt.checkpoint import load_checkpoint, save_checkpoint
 from silt.config import AutoregressiveConfig
-from silt.data import collate_packed_batch
 from silt.models import AutoregressiveModel, Transformer
 from silt.tokenizers import SpecialToken
-from silt.train import loss
-from tests import requires_cuda
+from silt.train import summed_loss
+from tests import make_test_batch, requires_cuda
 
 
 class AutoregressiveModelTest(unittest.TestCase):
@@ -40,9 +39,7 @@ class AutoregressiveModelTest(unittest.TestCase):
             n_layer=1, n_head=1, n_embd=8, context_length=8, dropout=0
         )
         model = AutoregressiveModel(config, vocab_size=10)
-        batch = collate_packed_batch(
-            [torch.tensor([1, 4, 2]), torch.tensor([1, 5, 6, 2])]
-        )
+        batch = make_test_batch([torch.tensor([1, 4, 2]), torch.tensor([1, 5, 6, 2])])
         with self.assertRaisesRegex(RuntimeError, "Packed attention requires CUDA"):
             model(batch.input_ids, packing=batch.packing)
 
@@ -120,7 +117,7 @@ class AutoregressiveModelTest(unittest.TestCase):
             n_layer=1, n_head=1, n_embd=8, context_length=8, dropout=0
         )
         model = AutoregressiveModel(config, vocab_size=10)
-        batch = collate_packed_batch([torch.tensor([1, 4, 2]), torch.tensor([1, 5, 2])])
+        batch = make_test_batch([torch.tensor([1, 4, 2]), torch.tensor([1, 5, 2])])
         with self.assertRaises(ValueError):
             model(batch.input_ids)
         with self.assertRaises(ValueError):
@@ -139,10 +136,10 @@ class AutoregressiveModelTest(unittest.TestCase):
         samples = [torch.tensor(s) for s in ([1, 4, 2], [1, 5, 6, 7, 2], [8, 2])]
         model = AutoregressiveModel(config, vocab_size=16).cuda()
         check_parity(model, samples)
-        batch = collate_packed_batch(samples).to("cuda")
+        batch = make_test_batch(samples).to("cuda")
         model.zero_grad(set_to_none=True)
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            objective = loss(model, batch)
+            objective = summed_loss(model, batch) / batch.num_targets
         objective.backward()
         self.assertTrue(all(torch.isfinite(p.grad).all() for p in model.parameters()))
 

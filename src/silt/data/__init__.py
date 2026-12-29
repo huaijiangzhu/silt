@@ -1,20 +1,21 @@
-"""Public dataset and batching interfaces."""
+"""Public document, sampling and batching interfaces."""
 
-from silt.data.collator import PackedBatch, SequencePacking, collate_packed_batch
-from silt.data.dataloader import ValidationDataLoader, create_dataloader
-from silt.data.dataset import DocumentDataset
-from silt.data.packing import pack_sequences, split_into_samples
-from silt.data.sampler import mix_datasets, sample_documents
+from silt.data.collator import build_next_token_batch
+from silt.data.dataset import PackedDataset, SampleReader, tokenize_documents
+from silt.data.diffusion import DenoisingBatch
+from silt.data.packing import PackedBatch, SequencePacking
+from silt.data.sampler import ShuffledSampler, TokenBudgetSampler
+
+type ModelBatch = PackedBatch | DenoisingBatch
 
 __all__ = [
-    "DocumentDataset",
+    "ModelBatch",
     "PackedBatch",
+    "PackedDataset",
+    "SampleReader",
     "SequencePacking",
-    "ValidationDataLoader",
-    "collate_packed_batch",
-    "create_dataloader",
-    "mix_datasets",
-    "pack_sequences",
-    "sample_documents",
-    "split_into_samples",
+    "ShuffledSampler",
+    "TokenBudgetSampler",
+    "build_next_token_batch",
+    "tokenize_documents",
 ]

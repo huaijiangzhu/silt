@@ -5,7 +5,7 @@ from typing import Self
 
 import torch
 
-from silt.data.collator import (
+from silt.data.packing import (
     PackedBatch,
     cumulative_offsets,
     expand_ranges,
@@ -53,9 +53,12 @@ class BlockPacking:
         in_block = (block_start[query] <= key) & (key < block_end[query])
         return in_prefix | in_block
 
-    def to(self, device: str | torch.device) -> Self:
+    def to(self, device: str | torch.device, *, non_blocking: bool = False) -> Self:
         """Move the positions and visible ranges once per batch."""
-        return type(self)(self.position_ids.to(device), self.visible_ranges.to(device))
+        return type(self)(
+            self.position_ids.to(device, non_blocking=non_blocking),
+            self.visible_ranges.to(device, non_blocking=non_blocking),
+        )
 
 
 @dataclass(frozen=True)

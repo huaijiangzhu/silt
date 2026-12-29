@@ -1,16 +1,16 @@
 """Prepare shifted next-token targets and masked blocks for a single forward."""
 
 from dataclasses import dataclass
+from typing import Self
 
 import torch
 
-from silt.config import MixedBlockDiffusionConfig
-from silt.data.collator import PackedBatch
 from silt.data.diffusion.blocks import (
     BlockPacking,
     pack_mixed_blocks,
     sample_block_sizes,
 )
+from silt.data.packing import PackedBatch
 
 
 @dataclass(frozen=True)
@@ -22,6 +22,22 @@ class DenoisingBatch:
     prediction_slots: torch.Tensor
     target_ids: torch.Tensor
     loss_weights: torch.Tensor
+    num_targets: int
+    tokens_by_source: dict[str, int]
+
+    def to(self, device: str | torch.device, *, non_blocking: bool = False) -> Self:
+        """Transfer all model inputs together, leaving accounting metadata on CPU."""
+        return type(self)(
+            input_ids=self.input_ids.to(device, non_blocking=non_blocking),
+            packing=self.packing.to(device, non_blocking=non_blocking),
+            prediction_slots=self.prediction_slots.to(
+                device, non_blocking=non_blocking
+            ),
+            target_ids=self.target_ids.to(device, non_blocking=non_blocking),
+            loss_weights=self.loss_weights.to(device, non_blocking=non_blocking),
+            num_targets=self.num_targets,
+            tokens_by_source=self.tokens_by_source,
+        )
 
 
 def sample_timesteps(count: int, rng: torch.Generator) -> torch.Tensor:
@@ -43,20 +59,22 @@ def sample_timestep_mask(
     return selected, 1 / mask_probability
 
 
-def prepare_denoising_batch(
-    config: MixedBlockDiffusionConfig,
+def build_denoising_batch(
     batch: PackedBatch,
-    mask_id: int,
-    rng: torch.Generator,
     *,
-    training: bool,
+    batch_index: int,
+    mask_id: int,
+    block_sizes: tuple[int, ...],
+    seed: int,
 ) -> DenoisingBatch:
-    """Score every shifted AR target and only masked targets in larger blocks."""
+    """Choose a block size per sample and build the inputs and targets for one update.
+
+    Width one predicts every next token. Wider blocks predict only masked tokens.
+    Count all original targets by source before masking.
+    """
+    rng = torch.Generator().manual_seed(seed + batch_index)
     count = len(batch.packing.sample_offsets) - 1
-    if training:
-        widths = sample_block_sizes(count, config.training_block_sizes, rng)
-    else:
-        widths = torch.full((count,), config.tokens_per_block)
+    widths = sample_block_sizes(count, block_sizes, rng)
     blocks = pack_mixed_blocks(batch, widths, mask_id)
 
     # Width one already has shifted clean inputs. Give each AR target unit
@@ -79,4 +97,6 @@ def prepare_denoising_batch(
         prediction_slots=blocks.target_slots[selected],
         target_ids=batch.target_ids[selected],
         loss_weights=weights[selected],
+        num_targets=batch.num_targets,
+        tokens_by_source=batch.tokens_by_source,
     )
