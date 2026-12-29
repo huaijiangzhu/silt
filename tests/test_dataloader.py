@@ -1,13 +1,15 @@
 import unittest
+from functools import partial
 from unittest.mock import call, patch
 
 import torch
 
+from silt.config import AutoregressiveConfig
 from silt.data import (
     DocumentDataset,
-    ValidationDataLoader,
+    TrainingCollator,
+    batch_validation_samples,
     collate_packed_batch,
-    create_dataloader,
     pack_sequences,
 )
 from silt.tokenizers import SpecialToken, UnicodeBPE
@@ -45,24 +47,29 @@ class DataLoaderTest(unittest.TestCase):
         dataset = DocumentDataset(
             ["ab", "c", "de", "fgh"], UnicodeBPE(list("abcdefgh"), [])
         )
-        loader = ValidationDataLoader(
-            dataset, max_targets_per_sample=4, tokens_per_batch=5
-        )
         for _ in range(2):
-            self.assertEqual([b.target_ids.numel() for b in loader], [5, 3, 4])
+            batches = batch_validation_samples(
+                dataset, max_targets_per_sample=4, tokens_per_batch=5
+            )
+            self.assertEqual([b.target_ids.numel() for b in batches], [5, 3, 4])
         with self.assertRaises(ValueError):
-            ValidationDataLoader(dataset, max_targets_per_sample=4, tokens_per_batch=3)
+            next(
+                batch_validation_samples(
+                    dataset, max_targets_per_sample=4, tokens_per_batch=3
+                )
+            )
 
     def test_independent_validation_passes(self) -> None:
         """Starting another pass must not reset or advance an existing iterator."""
         tokenizer = UnicodeBPE(list("abcdef"), [])
-        loader = ValidationDataLoader(
+        make_batches = partial(
+            batch_validation_samples,
             DocumentDataset(["abc", "def"], tokenizer),
             max_targets_per_sample=2,
             tokens_per_batch=4,
         )
-        first = iter(loader)
-        second = iter(loader)
+        first = make_batches()
+        second = make_batches()
         for text in ("abc", "def"):
             expected = tokenizer.encode(text)[1:]
             self.assertEqual(next(first).target_ids.tolist(), expected)
@@ -74,12 +81,13 @@ class DataLoaderTest(unittest.TestCase):
         """An exact batch boundary must not request the next validation row."""
         tokenizer = UnicodeBPE(list("abcdef"), [])
         with patch.object(tokenizer, "encode", wraps=tokenizer.encode) as encode:
-            loader = ValidationDataLoader(
+            make_batches = partial(
+                batch_validation_samples,
                 DocumentDataset(["abc", "d", "ef"], tokenizer),
                 max_targets_per_sample=2,
                 tokens_per_batch=4,
             )
-            batches = iter(loader)
+            batches = make_batches()
             encode.assert_not_called()
             self.assertEqual(next(batches).target_ids.numel(), 4)
             encode.assert_called_once_with("abc")
@@ -88,15 +96,18 @@ class DataLoaderTest(unittest.TestCase):
                 encode.call_args_list, [call("abc"), call("d"), call("ef")]
             )
             encode.reset_mock()
-            self.assertEqual(next(iter(loader)).target_ids.numel(), 4)
+            self.assertEqual(next(make_batches()).target_ids.numel(), 4)
             encode.assert_called_once_with("abc")
 
     def test_pack_across_documents_and_context_boundaries(self) -> None:
         """The last target of a cut becomes the next segment's first input."""
         docs = [torch.tensor([1, 4, 2]), torch.tensor([1, 5, 6, 7, 8, 9, 2])]
         packed = pack_sequences(docs, context_length=4, max_targets_per_sample=3)
-        batches = create_dataloader((("a", row) for row in packed), tokens_per_batch=8)
-        (batch,) = batches
+        model = AutoregressiveConfig(
+            n_layer=1, n_head=1, n_embd=16, dropout=0, context_length=4
+        )
+        collate = TrainingCollator(model, vocab_size=10, seed=0)
+        batch = collate([("a", group) for group in packed])
         self.assertEqual(batch.input_ids.tolist(), [1, 4, 1, 5, 6, 7, 8, 9])
         self.assertEqual(batch.target_ids.tolist(), [4, 2, 5, 6, 7, 8, 9, 2])
         self.assertEqual(batch.packing.sample_offsets.tolist(), [0, 2, 4, 7, 8])
@@ -104,9 +115,3 @@ class DataLoaderTest(unittest.TestCase):
         self.assertEqual(batch.tokens_by_source, {"a": 8})
         self.assertNotIn(SpecialToken.BOS, batch.target_ids)
         self.assertEqual(batch.target_ids.tolist().count(SpecialToken.EOS), 2)
-
-    def test_mismatched_source_lengths(self) -> None:
-        """Unequal draws would bias the intended token ratio."""
-        mixture = [("a", [torch.tensor([1, 2])]), ("b", [torch.tensor([1, 4, 2])])]
-        with self.assertRaisesRegex(ValueError, "same number of targets"):
-            next(create_dataloader(mixture, tokens_per_batch=3))

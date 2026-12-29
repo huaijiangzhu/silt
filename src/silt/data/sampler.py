@@ -4,8 +4,7 @@ from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 
 import torch
-
-from silt.data.dataset import DocumentDataset
+from torch.utils.data import Dataset
 
 
 def keep_probabilities(texts: Sequence[str], frequency_exponent: float) -> torch.Tensor:
@@ -17,7 +16,10 @@ def keep_probabilities(texts: Sequence[str], frequency_exponent: float) -> torch
 
 
 def sample_documents(
-    documents: DocumentDataset, *, probabilities: torch.Tensor, rng: torch.Generator
+    documents: Dataset[torch.Tensor],
+    *,
+    probabilities: torch.Tensor,
+    rng: torch.Generator,
 ) -> Iterator[torch.Tensor]:
     """Repeat independently shuffled passes over the retained whole documents."""
     if not len(documents) or probabilities.shape != (len(documents),):

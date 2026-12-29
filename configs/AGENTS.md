@@ -35,9 +35,10 @@ Each source supplies `model.context_length` targets at a time. Set
 At context length 256 each sample can have 256 targets for pure AR and 255
 for mixed diffusion, which includes BOS or a carry token in the first block.
 Use target tokens for warmup, evaluation intervals and the training budget.
-`prefetch_depth` bounds how many CPU batches can be prepared ahead of the
-consumer in each training or validation stream. Both presets use 2. Set it to
-0 for synchronous loading. `num_threads` controls PyTorch CPU operations.
+`prefetch_depth` sets the PyTorch DataLoader's `prefetch_factor` with one
+spawned worker per loader. Both presets use 2. Set it to 0 for synchronous
+loading in the training process. Only the validation worker persists across
+passes. `num_threads` controls PyTorch CPU operations in the training process.
 
 Both presets evaluate every 10 million targets and at the final update.
 Adjust `eval_interval_tokens` for shorter runs.

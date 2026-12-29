@@ -2,15 +2,17 @@
 
 import unittest
 from collections import Counter
-from itertools import count, islice, repeat
+from itertools import count, islice
 
 import torch
+from torch.utils.data import DataLoader
 
+from silt.config import AutoregressiveConfig
 from silt.data import (
     DocumentDataset,
-    create_dataloader,
+    TrainingCollator,
+    TrainingDataset,
     mix_datasets,
-    pack_sequences,
     sample_documents,
 )
 from silt.data.sampler import keep_probabilities
@@ -71,26 +73,33 @@ class SamplingTest(unittest.TestCase):
 
     def test_target_ratios(self) -> None:
         """Mix short and long sources by target count even across document cuts."""
-        short = torch.tensor([1, 4, 2])
-        long = torch.tensor([1] + [5] * 112 + [2])
-        streams = {
-            name: pack_sequences(
-                repeat(document), context_length=16, max_targets_per_sample=15
-            )
-            for name, document in (("short", short), ("long", long))
-        }
-        mixture = mix_datasets(
-            streams,
-            weights={"short": 0.3, "long": 0.7},
-            rng=torch.Generator().manual_seed(42),
+        tokenizer = UnicodeBPE(["x", "y"], [])
+        short_id = tokenizer.encode("x")[1]
+        model = AutoregressiveConfig(
+            n_layer=1, n_head=1, n_embd=16, dropout=0, context_length=16
+        )
+        dataset = TrainingDataset(
+            texts_by_source={"short": ["x"], "long": ["y" * 112]},
+            tokenizer=tokenizer,
+            context_length=16,
+            max_targets_per_sample=15,
+            token_mixture={"short": 0.3, "long": 0.7},
+            frequency_exponent=0,
+            seed=42,
+            num_groups=512 * 8,
+        )
+        loader = DataLoader(
+            dataset,
+            batch_size=8,
+            collate_fn=TrainingCollator(model, tokenizer.vocab_size, seed=0),
         )
         counts = Counter()
         mixed = False
-        for batch in islice(create_dataloader(mixture, tokens_per_batch=128), 512):
+        for batch in loader:
             self.assertEqual(batch.target_ids.numel(), 128)
             self.assertEqual(
                 batch.tokens_by_source.get("short", 0),
-                2 * (batch.target_ids == 4).sum().item(),
+                2 * (batch.target_ids == short_id).sum().item(),
             )
             self.assertEqual(sum(batch.tokens_by_source.values()), 128)
             counts.update(batch.tokens_by_source)

@@ -6,12 +6,12 @@ from typing import Self
 import torch
 
 from silt.config import MixedBlockDiffusionConfig
-from silt.data.collator import PackedBatch
 from silt.data.diffusion.blocks import (
     BlockPacking,
     pack_mixed_blocks,
     sample_block_sizes,
 )
+from silt.data.packing import PackedBatch
 
 
 @dataclass(frozen=True)

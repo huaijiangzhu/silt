@@ -5,7 +5,7 @@ from typing import Self
 
 import torch
 
-from silt.data.collator import (
+from silt.data.packing import (
     PackedBatch,
     cumulative_offsets,
     expand_ranges,

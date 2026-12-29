@@ -5,7 +5,8 @@ import math
 import os
 import time
 from collections import Counter
-from itertools import islice
+from itertools import groupby
+from operator import itemgetter
 from pathlib import Path
 
 import torch
@@ -13,10 +14,9 @@ from torch.nn import functional as F
 
 from silt.checkpoint import CheckpointManager
 from silt.config import TrainingConfig
-from silt.data import PackedBatch
+from silt.data import ModelBatch, PackedBatch
 from silt.data.diffusion import DenoisingBatch
-from silt.data.pipeline import ModelBatch, TrainingData, load_training_data
-from silt.data.prefetch import prefetch_batches
+from silt.data.pipeline import TrainingData, load_training_data
 from silt.diffusion import denoising_loss
 from silt.models import AutoregressiveModel, DiffusionModel, LanguageModel, build_model
 
@@ -35,20 +35,17 @@ def summed_loss(model: LanguageModel, batch: ModelBatch) -> torch.Tensor:
 def evaluate(
     model: LanguageModel,
     data: TrainingData,
-    *,
-    prefetch_depth: int,
 ) -> tuple[float, dict[str, float]]:
     """Weight the combined validation loss by token count across sources."""
     model.eval()
     total, count = 0.0, 0
     by_source = {}
-    for source, loader in data.validation_batches():
+    for source, batches in groupby(data.validation_loader, key=itemgetter(0)):
         subtotal = torch.zeros((), device="cuda", dtype=torch.float64)
         size = 0
-        with prefetch_batches(loader, depth=prefetch_depth) as batches:
-            for batch in batches:
-                subtotal += summed_loss(model, batch.to("cuda", non_blocking=True))
-                size += batch.num_targets
+        for _, batch in batches:
+            subtotal += summed_loss(model, batch.to("cuda", non_blocking=True))
+            size += batch.num_targets
         source_loss = subtotal.item()
         by_source[source] = source_loss / size
         total += source_loss
@@ -120,69 +117,59 @@ def train(args: argparse.Namespace) -> None:
     start = interval_start = time.monotonic()
     total = torch.zeros((), device="cuda")
     count = 0
-    training = islice(data.training_batches, config.training_steps)
-    with prefetch_batches(training, depth=config.prefetch_depth) as batches:
-        for step, batch in enumerate(batches, 1):
-            n = batch.num_targets
-            tokens_seen += n
-            tokens_by_source.update(batch.tokens_by_source)
-            lr = learning_rate(config, tokens_seen)
-            for group in optimizer.param_groups:
-                group["lr"] = lr
-            model.train()
-            optimizer.zero_grad(set_to_none=True)
-            with torch.autocast("cuda", dtype=torch.bfloat16):
-                objective = summed_loss(model, batch.to("cuda", non_blocking=True)) / n
-            objective.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), config.max_grad_norm)
-            optimizer.step()
+    for step, batch in enumerate(data.training_loader, 1):
+        n = batch.num_targets
+        tokens_seen += n
+        tokens_by_source.update(batch.tokens_by_source)
+        lr = learning_rate(config, tokens_seen)
+        for group in optimizer.param_groups:
+            group["lr"] = lr
+        model.train()
+        optimizer.zero_grad(set_to_none=True)
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            objective = summed_loss(model, batch.to("cuda", non_blocking=True)) / n
+        objective.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), config.max_grad_norm)
+        optimizer.step()
 
-            total += objective.detach() * n
-            count += n
-            if tokens_seen >= next_eval or step == config.training_steps:
-                train_loss = total.item() / count
-                elapsed = time.monotonic() - interval_start
-                with torch.autocast("cuda", dtype=torch.bfloat16):
-                    val, by_source = evaluate(
-                        model,
-                        data,
-                        prefetch_depth=config.prefetch_depth,
-                    )
-                record = {
-                    "step": step,
-                    "tokens_seen": tokens_seen,
-                    "tokens_by_source": dict(tokens_by_source),
-                    "tokens_per_second": count / elapsed,
-                    "train_loss": train_loss,
-                    "val_loss": val,
-                    "val_loss_by_source": by_source,
-                    "lr": lr,
-                    "seconds": time.monotonic() - start,
-                    "peak_memory_mb": torch.cuda.max_memory_allocated() / 1e6,
-                }
-                if isinstance(model, DiffusionModel):
-                    record["objective"] = model.config.type
-                else:
-                    record["val_perplexity"] = math.exp(val)
-                checkpoints.log_metrics(record)
-                if val < best:
-                    checkpoints.save_model(model, name="best", step=step)
-                    best = val
-                total.zero_()
-                count = 0
-                interval_start = time.monotonic()
-                next_eval = (
-                    tokens_seen // config.eval_interval_tokens + 1
-                ) * config.eval_interval_tokens
+        total += objective.detach() * n
+        count += n
+        if tokens_seen >= next_eval or step == config.training_steps:
+            train_loss = total.item() / count
+            elapsed = time.monotonic() - interval_start
+            with torch.autocast("cuda", dtype=torch.bfloat16):
+                val, by_source = evaluate(model, data)
+            record = {
+                "step": step,
+                "tokens_seen": tokens_seen,
+                "tokens_by_source": dict(tokens_by_source),
+                "tokens_per_second": count / elapsed,
+                "train_loss": train_loss,
+                "val_loss": val,
+                "val_loss_by_source": by_source,
+                "lr": lr,
+                "seconds": time.monotonic() - start,
+                "peak_memory_mb": torch.cuda.max_memory_allocated() / 1e6,
+            }
+            if isinstance(model, DiffusionModel):
+                record["objective"] = model.config.type
+            else:
+                record["val_perplexity"] = math.exp(val)
+            checkpoints.log_metrics(record)
+            if val < best:
+                checkpoints.save_model(model, name="best", step=step)
+                best = val
+            total.zero_()
+            count = 0
+            interval_start = time.monotonic()
+            next_eval = (
+                tokens_seen // config.eval_interval_tokens + 1
+            ) * config.eval_interval_tokens
 
     checkpoints.save_model(model, name="last", step=step)
     restored = checkpoints.load_model()
     with torch.autocast("cuda", dtype=torch.bfloat16):
-        score, _ = evaluate(
-            restored.cuda(),
-            data,
-            prefetch_depth=config.prefetch_depth,
-        )
+        score, _ = evaluate(restored.cuda(), data)
     if not math.isclose(best, score, rel_tol=1e-4):
         raise RuntimeError("Validation loss changed on reload")
     print("Reload verified", score, flush=True)

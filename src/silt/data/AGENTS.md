@@ -51,11 +51,14 @@ its samples are in use. A repeated draw encodes the document again.
    Normalize weights across sources with training texts. Unspecified sources
    get weight 1. Only advance the chosen stream. Use a dedicated RNG for
    source selection and one RNG per source for document sampling.
-4. `create_dataloader` combines `tokens_per_batch / model.context_length`
-   groups without further cuts. `collate_packed_batch` shifts each view
-   independently, then flattens the batch. Each view restarts positions
-   at zero and has its own attention segment. There is no training padding
-   or cross-document target.
+4. Each `TrainingDataset` item contains one source and a group of
+   `model.context_length` targets. PyTorch's `DataLoader` takes
+   `tokens_per_batch // model.context_length` items per batch.
+   `TrainingCollator` accounts for the sources and calls `collate_packed_batch`
+   to shift each view independently. Each view restarts positions at zero
+   and has its own attention segment. There is no training padding or
+   cross-document target. Mixed diffusion also samples block widths and
+   masks and computes attention ranges and weighted targets here.
 
 The presets combine eight groups of 256 targets per 2,048-target update.
 With only the two configured sources selected, their expected target shares
@@ -66,26 +69,24 @@ shares. Counts refer to original targets before diffusion masking.
 
 ## CPU prefetch
 
-`prefetch_batches` owns a single worker thread for one stream. Bound training
-by `training_steps` before prefetching. The worker advances the existing
-sampler, tokenizer and packer in order. Only delivered batches count toward
-the token budget. Validation uses a fresh stream per source and pass.
+Use one PyTorch worker per loader when prefetching. Each iterable owns
+one ordered stream. Additional workers would duplicate the stream without
+explicit sharding. Construct the iterators and sampling RNGs in the worker.
+Keep loader seeds independent of the model RNG. The consumer submits
+non-blocking transfers on the current CUDA stream.
 
-`prepare_model_batches` yields ready CPU inputs. For mixed diffusion, draw
-widths and masks, build attention ranges and select weighted targets in
-the producer. Preserve `num_targets` before masking. Reset the validation
-noise generator once per pass and share it across sources in order.
-
-The consumer submits non-blocking transfers on the current CUDA stream.
-Use the context manager to cancel pending work and join the worker on exit.
+Training uses a single finite pass over exactly `training_steps * groups_per_batch`
+items, so prefetching cannot advance past the final complete batch. Count
+only consumed targets toward the budget, including those left unmasked.
 
 ## Validation
 
-`ValidationDataLoader` creates an independent iterator for each pass and yields
-`PackedBatch` directly. Encode documents in snapshot order per source. Split at
-the model's sample limit and greedily batch complete samples. Yield full batches
-immediately and keep the partial tail. Restart the stream for each evaluation
-without caching lengths, samples or batches.
+`ValidationDataset` traverses all sources in order. Reset the validation noise
+generator once per pass, including when the worker persists across passes.
+Use `batch_size=None` for this loader because `batch_validation_samples`
+already groups variable-length samples by their actual target counts.
+Encode documents in snapshot order and split at the model's sample limit.
+Emit a full batch immediately and keep each source's partial tail separate.
 Do not resample, reweight, or split at training group boundaries. Test
 that every transition including EOS appears exactly once.
 
