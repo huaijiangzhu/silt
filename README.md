@@ -36,7 +36,7 @@ uv run --locked silt-generate runs/silt-001 --count 5
 The default sync includes local archiving dependencies. On a training-only host,
 add `--no-group archive` to both `uv sync` and `uv run`.
 
-Use `--source` with one or more labels or `all` for the entire table.
+Use `--source` with one or more training labels or `all` for all training sources.
 Pin a snapshot with `--version`. Training defaults to [autoregressive](configs/autoregressive.json).
 For [mixed block diffusion](configs/mixed_block_diffusion.json), pass
 `--config configs/mixed_block_diffusion.json`.

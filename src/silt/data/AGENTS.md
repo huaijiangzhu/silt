@@ -11,14 +11,23 @@ destination does not already exist. Use `--data` for another Lance path.
 One Lance table, `datasets/documents.lance`, stores `id`, `source`, `timestamp` and
 `text` for all documents. Training defaults to the primary account. Pass
 `--source essay` for one source, `--source essay paper` for several, or
-`--source all` for the entire snapshot. Lance filters by source and loads only
+`--source all` for all training sources. Lance filters by source and loads only
 the selected source labels and texts into memory, in table order.
 
 ## Split and vocabulary
 
-`load_training_data` in `pipeline.py` holds out 5% of distinct texts by default,
-rounded down with a minimum of one. Exact copies stay together across sources.
-Fit one shared Unicode BPE on all training texts before grouping by source.
+`load_document_splits` reads train, validation and test labels from one Lance
+snapshot. Select the training name, e.g. `--source lccc_base`. For sources in
+`predefined_splits`, use the configured validation rows in snapshot order and
+report loss under the training name. Use test text only to exclude exact copies.
+Reject explicit requests to train on reserved labels and omit them from `all`.
+
+Keep duplicate rows within each split. Across selected sources, exact test
+matches take precedence over validation and validation over training. For the
+remaining sources, hold out 5% of eligible distinct texts by default, rounded
+down with a minimum of one. If a predefined validation set exists and fewer
+than two eligible texts remain, keep those texts for training.
+Fit one shared Unicode BPE on the resulting training texts only.
 `DocumentDataset` caches each complete tokenized document with BOS and EOS.
 
 ## Training mixture

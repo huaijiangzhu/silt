@@ -33,6 +33,21 @@ class ConfigTest(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 TrainingConfig.model_validate(values)
 
+    def test_split_sources(self) -> None:
+        """Reject aliases, overlapping roles and missing labels before opening Lance."""
+        preset = json.loads(TINY_CONFIG_PATH.read_text())
+        for values in (
+            {"validation": "v"},
+            {"validation": "v", "test": "v"},
+            {"validation": "a", "test": "t"},
+            {"validation": "v", "test": "all"},
+            {"validation": "", "test": "t"},
+        ):
+            with self.subTest(values=values), self.assertRaises(ValidationError):
+                TrainingConfig.model_validate(
+                    {**preset, "predefined_splits": {"a": values}}
+                )
+
     def test_target_budget(self) -> None:
         """Only shifted AR can predict a target from the last input position."""
         preset = json.loads(TINY_CONFIG_PATH.read_text())

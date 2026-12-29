@@ -17,6 +17,12 @@
     "attention_dropout": 0.0
   },
   "validation_fraction": 0.05,
+  "predefined_splits": {
+    "lccc_base": {
+      "validation": "lccc_base_valid",
+      "test": "lccc_base_test"
+    }
+  },
   "frequency_exponent": 0.5,
   "token_mixture": {
     "wechat": 0.3,
@@ -36,5 +42,5 @@
   "tokens_per_batch": 2048,
   "max_training_tokens": 50000000,
   "warmup_tokens": 200000,
-  "eval_interval_tokens": 200000
+  "eval_interval_tokens": 10000000
 }
