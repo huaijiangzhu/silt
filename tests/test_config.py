@@ -31,6 +31,25 @@ class ConfigTest(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 TrainingConfig.model_validate(values)
 
+    def test_training_steps(self) -> None:
+        """Bound read-ahead by the final complete batch even for short runs."""
+        preset = json.loads(TINY_CONFIG_PATH.read_text())
+        size = preset["tokens_per_batch"]
+        for budget, steps in ((1, 1), (size, 1), (size + 1, 2), (2 * size, 2)):
+            config = TrainingConfig.model_validate(
+                {**preset, "max_training_tokens": budget}
+            )
+            self.assertEqual(config.training_steps, steps)
+
+    def test_prefetch_depth(self) -> None:
+        """Allow synchronous loading or an integer number of batches ahead."""
+        preset = json.loads(TINY_CONFIG_PATH.read_text())
+        for depth in (0, 1, 2):
+            TrainingConfig.model_validate({**preset, "prefetch_depth": depth})
+        for invalid in (-1, False, 0.5, "2"):
+            with self.subTest(invalid=invalid), self.assertRaises(ValidationError):
+                TrainingConfig.model_validate({**preset, "prefetch_depth": invalid})
+
     def test_split_policy(self) -> None:
         """Only random holdouts take a fraction and dedicated seed."""
         preset = json.loads(TINY_CONFIG_PATH.read_text())

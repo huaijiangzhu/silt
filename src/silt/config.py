@@ -144,10 +144,16 @@ class TrainingConfig(BaseModel):
     eval_interval_tokens: PositiveInt
     max_grad_norm: PositiveFloat
     num_threads: PositiveInt
+    prefetch_depth: int = Field(ge=0, strict=True)
     frequency_exponent: float = Field(default=0, ge=0, le=1)
     token_mixture: dict[str, Annotated[float, Field(strict=True, gt=0)]] = Field(
         default_factory=dict
     )
+
+    @property
+    def training_steps(self) -> int:
+        """Include the full batch that reaches or crosses the target budget."""
+        return (self.max_training_tokens - 1) // self.tokens_per_batch + 1
 
     @model_validator(mode="after")
     def validate_training_settings(self) -> Self:

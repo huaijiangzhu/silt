@@ -64,6 +64,16 @@ normalization. Small sources repeat more often for a given token budget.
 Inspect cumulative `tokens_by_source` in the run metrics to verify realized
 shares. Counts refer to original targets before diffusion masking.
 
+## CPU prefetch
+
+`prefetch_batches` owns a single worker thread for one stream. Bound training
+by `training_steps` before prefetching. The worker advances the existing
+sampler, tokenizer and packer in order. Only delivered batches count toward
+the token budget. Validation uses a fresh stream per source and pass.
+
+Keep diffusion noise and device transfers in the consumer. Use the context
+manager to cancel pending work and join the worker on exit.
+
 ## Validation
 
 `ValidationDataLoader` creates an independent iterator for each pass and yields

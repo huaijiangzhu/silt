@@ -34,6 +34,7 @@
   ],
   "max_grad_norm": 1.0,
   "num_threads": 4,
+  "prefetch_depth": 2,
   "precision": "bf16",
   "tokens_per_batch": 2048,
   "max_training_tokens": 50000000,
