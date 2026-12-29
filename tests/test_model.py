@@ -11,7 +11,7 @@ from silt.config import AutoregressiveConfig
 from silt.data import collate_packed_batch
 from silt.models import AutoregressiveModel, Transformer
 from silt.tokenizers import SpecialToken
-from silt.train import loss
+from silt.train import summed_loss
 from tests import requires_cuda
 
 
@@ -142,7 +142,7 @@ class AutoregressiveModelTest(unittest.TestCase):
         batch = collate_packed_batch(samples).to("cuda")
         model.zero_grad(set_to_none=True)
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            objective = loss(model, batch)
+            objective = summed_loss(model, batch) / batch.num_targets
         objective.backward()
         self.assertTrue(all(torch.isfinite(p.grad).all() for p in model.parameters()))
 

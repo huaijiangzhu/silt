@@ -13,47 +13,45 @@ from torch.nn import functional as F
 
 from silt.checkpoint import CheckpointManager
 from silt.config import TrainingConfig
-from silt.data import PackedBatch, ValidationDataLoader
-from silt.data.pipeline import load_training_data
+from silt.data import PackedBatch
+from silt.data.diffusion import DenoisingBatch
+from silt.data.pipeline import ModelBatch, TrainingData, load_training_data
 from silt.data.prefetch import prefetch_batches
 from silt.diffusion import denoising_loss
 from silt.models import AutoregressiveModel, DiffusionModel, LanguageModel, build_model
 
 
-def loss(
-    model: AutoregressiveModel, batch: PackedBatch, reduction: str = "mean"
-) -> torch.Tensor:
-    """Compute loss on exactly the targets present in this packed batch."""
-    if isinstance(model, DiffusionModel):
-        raise TypeError("Next-token loss requires causal attention")
-    logits = model(batch.input_ids, packing=batch.packing)
-    return F.cross_entropy(logits, batch.target_ids, reduction=reduction)
+def summed_loss(model: LanguageModel, batch: ModelBatch) -> torch.Tensor:
+    """Sum losses before normalizing by the number of original targets."""
+    if isinstance(model, DiffusionModel) and isinstance(batch, DenoisingBatch):
+        return denoising_loss(model, batch)
+    if isinstance(model, AutoregressiveModel) and isinstance(batch, PackedBatch):
+        logits = model(batch.input_ids, packing=batch.packing)
+        return F.cross_entropy(logits, batch.target_ids, reduction="sum")
+    raise TypeError("Batch does not match the model objective")
 
 
 @torch.no_grad()
 def evaluate(
     model: LanguageModel,
-    loaders: dict[str, ValidationDataLoader],
+    data: TrainingData,
     *,
     prefetch_depth: int,
 ) -> tuple[float, dict[str, float]]:
     """Weight the combined validation loss by token count across sources."""
     model.eval()
-    # Keep validation masks fixed across checkpoints.
-    rng = torch.Generator().manual_seed(0)
     total, count = 0.0, 0
     by_source = {}
-    for source, loader in loaders.items():
-        subtotal, size = 0.0, 0
+    for source, loader in data.validation_batches():
+        subtotal = torch.zeros((), device="cuda", dtype=torch.float64)
+        size = 0
         with prefetch_batches(loader, depth=prefetch_depth) as batches:
             for batch in batches:
-                if isinstance(model, DiffusionModel):
-                    subtotal += denoising_loss(model, batch, rng).item()
-                else:
-                    subtotal += loss(model, batch.to("cuda"), "sum").item()
-                size += batch.target_ids.numel()
-        by_source[source] = subtotal / size
-        total += subtotal
+                subtotal += summed_loss(model, batch.to("cuda", non_blocking=True))
+                size += batch.num_targets
+        source_loss = subtotal.item()
+        by_source[source] = source_loss / size
+        total += source_loss
         count += size
     return total / count, by_source
 
@@ -115,7 +113,6 @@ def train(args: argparse.Namespace) -> None:
         lr=config.learning_rate,
         betas=config.betas,
     )
-    noise_rng = torch.Generator().manual_seed(config.seed + 3)
     best = float("inf")
     tokens_seen = 0
     tokens_by_source: Counter[str] = Counter()
@@ -126,7 +123,7 @@ def train(args: argparse.Namespace) -> None:
     training = islice(data.training_batches, config.training_steps)
     with prefetch_batches(training, depth=config.prefetch_depth) as batches:
         for step, batch in enumerate(batches, 1):
-            n = batch.target_ids.numel()
+            n = batch.num_targets
             tokens_seen += n
             tokens_by_source.update(batch.tokens_by_source)
             lr = learning_rate(config, tokens_seen)
@@ -135,10 +132,7 @@ def train(args: argparse.Namespace) -> None:
             model.train()
             optimizer.zero_grad(set_to_none=True)
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                if isinstance(model, DiffusionModel):
-                    objective = denoising_loss(model, batch, noise_rng) / n
-                else:
-                    objective = loss(model, batch.to("cuda"))
+                objective = summed_loss(model, batch.to("cuda", non_blocking=True)) / n
             objective.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), config.max_grad_norm)
             optimizer.step()
@@ -151,7 +145,7 @@ def train(args: argparse.Namespace) -> None:
                 with torch.autocast("cuda", dtype=torch.bfloat16):
                     val, by_source = evaluate(
                         model,
-                        data.validation_loaders,
+                        data,
                         prefetch_depth=config.prefetch_depth,
                     )
                 record = {
@@ -186,7 +180,7 @@ def train(args: argparse.Namespace) -> None:
     with torch.autocast("cuda", dtype=torch.bfloat16):
         score, _ = evaluate(
             restored.cuda(),
-            data.validation_loaders,
+            data,
             prefetch_depth=config.prefetch_depth,
         )
     if not math.isclose(best, score, rel_tol=1e-4):

@@ -1,6 +1,7 @@
 """Prepare shifted next-token targets and masked blocks for a single forward."""
 
 from dataclasses import dataclass
+from typing import Self
 
 import torch
 
@@ -22,6 +23,22 @@ class DenoisingBatch:
     prediction_slots: torch.Tensor
     target_ids: torch.Tensor
     loss_weights: torch.Tensor
+    num_targets: int
+    tokens_by_source: dict[str, int]
+
+    def to(self, device: str | torch.device, *, non_blocking: bool = False) -> Self:
+        """Transfer all model inputs together, leaving accounting metadata on CPU."""
+        return type(self)(
+            input_ids=self.input_ids.to(device, non_blocking=non_blocking),
+            packing=self.packing.to(device, non_blocking=non_blocking),
+            prediction_slots=self.prediction_slots.to(
+                device, non_blocking=non_blocking
+            ),
+            target_ids=self.target_ids.to(device, non_blocking=non_blocking),
+            loss_weights=self.loss_weights.to(device, non_blocking=non_blocking),
+            num_targets=self.num_targets,
+            tokens_by_source=self.tokens_by_source,
+        )
 
 
 def sample_timesteps(count: int, rng: torch.Generator) -> torch.Tensor:
@@ -79,4 +96,6 @@ def prepare_denoising_batch(
         prediction_slots=blocks.target_slots[selected],
         target_ids=batch.target_ids[selected],
         loss_weights=weights[selected],
+        num_targets=batch.num_targets,
+        tokens_by_source=batch.tokens_by_source,
     )

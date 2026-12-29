@@ -1,8 +1,11 @@
 """Check the data pipeline on CPU without starting a training run."""
 
 import unittest
+from dataclasses import asdict
+from itertools import islice
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import current_thread
 from unittest.mock import patch
 
 import lance
@@ -10,8 +13,9 @@ import pyarrow as pa
 import torch
 
 from silt.config import PredefinedSplitConfig, TrainingConfig
-from silt.data.diffusion import prepare_denoising_batch
+from silt.data.diffusion import DenoisingBatch, prepare_denoising_batch
 from silt.data.pipeline import load_training_data
+from silt.data.prefetch import prefetch_batches
 from silt.tokenizers import UnicodeBPE, save_tokenizer
 from tests import TINY_CONFIG_PATH
 
@@ -144,28 +148,97 @@ class TrainingDataTest(unittest.TestCase):
                     base["frequency_exponent"] = 1.0
                 config = TrainingConfig.model_validate(base)
                 data = load_training_data(path, source="all", version=1, config=config)
-                rng = torch.Generator().manual_seed(config.seed + 3)
                 history = []
                 for _ in range(32):
                     batch = next(data.training_batches)
                     history.append(batch.tokens_by_source)
                     for count in batch.tokens_by_source.values():
                         self.assertEqual(count % config.model.context_length, 0)
-                    self.assertEqual(batch.target_ids.numel(), 64)
-                    self.assertTrue((batch.packing.position_ids[::16] == 0).all())
-                    self.assertLessEqual(
-                        batch.packing.sample_offsets.diff().max().item(),
-                        config.model.max_targets_per_sample,
-                    )
+                    self.assertEqual(batch.num_targets, 64)
+                    self.assertLess(batch.packing.position_ids.max().item(), 16)
                     if mixed:
-                        prepared = prepare_denoising_batch(
-                            config.model,
-                            batch,
-                            data.tokenizer.vocab_size,
-                            rng,
-                            training=True,
+                        self.assertIsInstance(batch, DenoisingBatch)
+                        self.assertEqual(
+                            batch.prediction_slots.shape, batch.target_ids.shape
                         )
-                        self.assertLess(prepared.packing.position_ids.max().item(), 16)
+                        self.assertEqual(
+                            batch.loss_weights.shape, batch.target_ids.shape
+                        )
+                    else:
+                        self.assertTrue((batch.packing.position_ids[::16] == 0).all())
+                        self.assertLessEqual(
+                            batch.packing.sample_offsets.diff().max().item(),
+                            config.model.max_targets_per_sample,
+                        )
                 draws.append(history)
             self.assertTrue(any(len(batch) == 2 for batch in draws[0]))
             self.assertEqual(draws[0], draws[1])
+
+    def test_prefetched_denoising_batches(self) -> None:
+        """The producer draws training noise in order and replays validation noise."""
+        settings = TrainingConfig.model_validate_json(
+            TINY_CONFIG_PATH.read_bytes()
+        ).model_dump()
+        settings["model"].update(
+            type="mixed_block_diffusion",
+            tokens_per_block=4,
+            training_block_sizes=[1, 4, 8],
+        )
+        settings["split"] = {"type": "predefined"}
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "documents.lance"
+            lance.write_dataset(
+                pa.table(
+                    {
+                        "source": ["a", "a", "b", "b"],
+                        "text": ["ab" * 10, "aa" * 12, "ba" * 10, "bb" * 12],
+                        "source_split": ["train", "validation"] * 2,
+                    }
+                ),
+                str(path),
+            )
+            settings["tokenizer"] = Path(tmp)
+            save_tokenizer(UnicodeBPE(list("ab"), []), Path(tmp) / "tokenizer.json")
+            config = TrainingConfig.model_validate(settings)
+            data = load_training_data(path, source="all", version=1, config=config)
+            reference = load_training_data(path, source="all", version=1, config=config)
+
+        def prepare(*args, **kwargs) -> DenoisingBatch:
+            self.assertIsNot(current_thread(), consumer)
+            return prepare_denoising_batch(*args, **kwargs)
+
+        consumer = current_thread()
+        with (
+            patch(
+                "silt.data.pipeline.prepare_denoising_batch", side_effect=prepare
+            ) as draw,
+            prefetch_batches(islice(data.training_batches, 4), depth=2) as batches,
+        ):
+            actual = list(batches)
+            self.assertEqual(draw.call_count, 4)
+        for batch in actual:
+            self.assertEqual(batch.num_targets, config.tokens_per_batch)
+            self.assertEqual(sum(batch.tokens_by_source.values()), batch.num_targets)
+            self.assert_batches_equal(batch, next(reference.training_batches))
+
+        for depth in (0, 2):
+            rng = torch.Generator().manual_seed(0)
+            for source, stream in data.validation_batches():
+                with prefetch_batches(stream, depth=depth) as batches:
+                    for batch, raw in zip(
+                        batches, data.validation_loaders[source], strict=True
+                    ):
+                        expected = prepare_denoising_batch(
+                            config.model,
+                            raw,
+                            data.tokenizer.vocab_size,
+                            rng,
+                            training=False,
+                        )
+                        self.assert_batches_equal(batch, expected)
+
+    def assert_batches_equal(
+        self, batch: DenoisingBatch, expected: DenoisingBatch
+    ) -> None:
+        """Compare model inputs and token accounting before and after prefetch."""
+        torch.testing.assert_close(asdict(batch), asdict(expected), rtol=0, atol=0)

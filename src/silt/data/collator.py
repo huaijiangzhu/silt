@@ -29,10 +29,13 @@ class SequencePacking:
         sample_start = query - self.position_ids[query]
         return (sample_start <= key) & (key <= query)
 
-    def to(self, device: str | torch.device) -> "SequencePacking":
+    def to(
+        self, device: str | torch.device, *, non_blocking: bool = False
+    ) -> "SequencePacking":
         """Move the packed layout with its inputs."""
         return SequencePacking(
-            self.position_ids.to(device), self.sample_offsets.to(device)
+            self.position_ids.to(device, non_blocking=non_blocking),
+            self.sample_offsets.to(device, non_blocking=non_blocking),
         )
 
 
@@ -52,12 +55,19 @@ class PackedBatch:
     packing: SequencePacking
     tokens_by_source: dict[str, int] = field(default_factory=dict)
 
-    def to(self, device: str) -> "PackedBatch":
+    @property
+    def num_targets(self) -> int:
+        """Count original next-token targets, including EOS."""
+        return self.target_ids.numel()
+
+    def to(
+        self, device: str | torch.device, *, non_blocking: bool = False
+    ) -> "PackedBatch":
         """Move the shifted tokens and their layout together."""
         return PackedBatch(
-            self.input_ids.to(device),
-            self.target_ids.to(device),
-            self.packing.to(device),
+            self.input_ids.to(device, non_blocking=non_blocking),
+            self.target_ids.to(device, non_blocking=non_blocking),
+            self.packing.to(device, non_blocking=non_blocking),
             self.tokens_by_source,
         )
 

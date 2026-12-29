@@ -232,7 +232,14 @@ class MixedBlocksTest(unittest.TestCase):
             ),
             torch.autocast("cuda", dtype=torch.bfloat16),
         ):
-            actual = denoising_loss(model, batch, torch.Generator().manual_seed(0))
+            prepared = prepare_denoising_batch(
+                model.config,
+                batch,
+                model.mask_id,
+                torch.Generator().manual_seed(0),
+                training=model.training,
+            )
+            actual = denoising_loss(model, prepared.to("cuda", non_blocking=True))
 
         # The first block reveals only 261. Its two masked targets have
         # weight two. The next block predicts 263 and EOS at weight one.

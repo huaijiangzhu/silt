@@ -5,13 +5,9 @@ from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
-from silt.data.collator import PackedBatch
-
 
 @contextmanager
-def prefetch_batches(
-    batches: Iterable[PackedBatch], *, depth: int
-) -> Iterator[Iterator[PackedBatch]]:
+def prefetch_batches[T](batches: Iterable[T], *, depth: int) -> Iterator[Iterator[T]]:
     """Prepare up to depth CPU batches ahead and join the worker on exit.
 
     A single worker owns next() so packing state and RNG draws stay ordered.
@@ -26,7 +22,7 @@ def prefetch_batches(
 
     worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="silt-prefetch")
 
-    def consume() -> Iterator[PackedBatch]:
+    def consume() -> Iterator[T]:
         """Replace each consumed future before handing its batch to the model."""
         pending = deque(worker.submit(next, source, None) for _ in range(depth))
         while (batch := pending.popleft().result()) is not None:

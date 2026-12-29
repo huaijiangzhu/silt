@@ -71,8 +71,13 @@ by `training_steps` before prefetching. The worker advances the existing
 sampler, tokenizer and packer in order. Only delivered batches count toward
 the token budget. Validation uses a fresh stream per source and pass.
 
-Keep diffusion noise and device transfers in the consumer. Use the context
-manager to cancel pending work and join the worker on exit.
+`prepare_model_batches` yields ready CPU inputs. For mixed diffusion, draw
+widths and masks, build attention ranges and select weighted targets in
+the producer. Preserve `num_targets` before masking. Reset the validation
+noise generator once per pass and share it across sources in order.
+
+The consumer submits non-blocking transfers on the current CUDA stream.
+Use the context manager to cancel pending work and join the worker on exit.
 
 ## Validation
 
