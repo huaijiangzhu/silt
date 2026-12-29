@@ -3,13 +3,11 @@
 import torch
 from torch import nn
 
-from silt.config import AutoregressiveConfig, ModelConfig, TransformerConfig
-from silt.data import SequencePacking
-from silt.data.diffusion import BlockPacking
+from silt.config import ModelConfig
 from silt.models.attention import (
+    AttentionLayout,
     AttentionMask,
     FullAttention,
-    build_batched_attention_mask,
     build_packed_attention_mask,
 )
 from silt.models.rotary_position_embedding import RotaryPositionEmbedding
@@ -20,7 +18,7 @@ RMS_NORM_EPS = 1e-5
 class TransformerBlock(nn.Module):
     """Combine pre-normalized attention and feed-forward residuals."""
 
-    def __init__(self, config: TransformerConfig) -> None:
+    def __init__(self, config: ModelConfig) -> None:
         """Give attention and the MLP independent RMSNorm scales."""
         super().__init__()
         d = config.n_embd
@@ -52,9 +50,6 @@ class Transformer(nn.Module):
         """Build the rotary position embedding layer, blocks and final normalization."""
         super().__init__()
         self.context_length = config.context_length
-        self.tokens_per_block = (
-            1 if isinstance(config, AutoregressiveConfig) else config.tokens_per_block
-        )
         self.rotary_position_embedding = RotaryPositionEmbedding(
             config.n_embd // config.n_head,
             self.context_length,
@@ -70,7 +65,7 @@ class Transformer(nn.Module):
         self,
         input_embeddings: torch.Tensor,
         *,
-        packing: SequencePacking | BlockPacking | None = None,
+        packing: AttentionLayout | None = None,
     ) -> torch.Tensor:
         """Preserve the shape of batched [B, S, D] or packed [T, D] embeddings."""
         if packing is None:
@@ -83,9 +78,7 @@ class Transformer(nn.Module):
             position_ids = torch.arange(
                 input_embeddings.size(1), device=input_embeddings.device
             )
-            attention_mask = build_batched_attention_mask(
-                position_ids, self.tokens_per_block
-            )
+            attention_mask = position_ids[:, None] >= position_ids[None, :]
         else:
             position_ids = packing.position_ids
             if (

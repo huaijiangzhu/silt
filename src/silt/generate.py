@@ -1,4 +1,4 @@
-"""Generate from BOS or a masked canvas without reading training data."""
+"""Generate autoregressively from BOS using the run’s language model."""
 
 import argparse
 from pathlib import Path
@@ -7,8 +7,6 @@ import torch
 
 from silt.checkpoint import CheckpointManager
 from silt.inference.autoregressive import generate_tokens
-from silt.inference.diffusion import denoise
-from silt.models import DiffusionModel
 
 
 @torch.inference_mode()
@@ -20,10 +18,7 @@ def sample(
     tokenizer = checkpoints.tokenizer
     model = checkpoints.load_model(checkpoint)
     model.eval()
-    if isinstance(model, DiffusionModel):
-        tokens = denoise(model, count, temperature)
-    else:
-        tokens = generate_tokens(model, count, temperature)
+    tokens = generate_tokens(model, count, temperature)
     return [tokenizer.decode(row) for row in tokens.tolist()]
 
 

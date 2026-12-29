@@ -6,9 +6,9 @@ from unittest.mock import patch
 
 import torch
 
-from silt.config import MixedBlockDiffusionConfig
 from silt.data import build_next_token_batch
-from silt.data.diffusion.masking import (
+from silt.objectives.block_attention import MASK_ID
+from silt.objectives.masking import (
     DenoisingBatch,
     build_denoising_batch,
     sample_timestep_mask,
@@ -42,7 +42,6 @@ class MaskingTest(unittest.TestCase):
             return build_denoising_batch(
                 make_test_batch(samples),
                 batch_index=index,
-                mask_id=264,
                 block_sizes=(1, 4, 8),
                 seed=45,
             )
@@ -54,17 +53,7 @@ class MaskingTest(unittest.TestCase):
 
     def test_mixed_prediction_slots(self) -> None:
         """Check AR, clean prefix, partially visible block and partial tail together."""
-        config = MixedBlockDiffusionConfig(
-            n_layer=1,
-            n_head=1,
-            n_embd=8,
-            dropout=0,
-            context_length=8,
-            training_block_sizes=(1, 4),
-            tokens_per_block=4,
-        )
         bos, eos = SpecialToken.BOS, SpecialToken.EOS
-        mask_id = 264
         batch = build_next_token_batch(
             {
                 "a": [torch.tensor([bos, 8, eos])],
@@ -75,28 +64,27 @@ class MaskingTest(unittest.TestCase):
         # first diffusion block. Only the second token remains visible.
         with (
             patch(
-                "silt.data.diffusion.masking.sample_block_sizes",
+                "silt.objectives.masking.sample_block_sizes",
                 return_value=torch.tensor([1, 4]),
             ),
             patch(
-                "silt.data.diffusion.masking.sample_timesteps",
+                "silt.objectives.masking.sample_timesteps",
                 return_value=torch.tensor([0.5, 1.0]),
             ),
         ):
             prepared = build_denoising_batch(
                 batch,
                 batch_index=0,
-                mask_id=mask_id,
                 seed=0,
-                block_sizes=config.training_block_sizes,
+                block_sizes=(1, 4),
             )
 
         self.assertEqual(prepared.tokens_by_source, {"a": 2, "b": 5})
         self.assertEqual(prepared.num_targets, 7)
         shifted = [bos, 8]
         clean_prefix = [bos, 10, 11, 12]
-        noisy = [bos, mask_id, 11, mask_id]
-        tail = [mask_id] * 4
+        noisy = [bos, MASK_ID, 11, MASK_ID]
+        tail = [MASK_ID] * 4
         self.assertEqual(
             prepared.input_ids.tolist(), shifted + clean_prefix + noisy + tail
         )

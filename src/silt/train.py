@@ -10,30 +10,12 @@ from operator import itemgetter
 from pathlib import Path
 
 import torch
-from torch.nn import functional as F
 
 from silt.checkpoint import CheckpointManager
-from silt.config import TrainingConfig
-from silt.data import ModelBatch, PackedBatch
-from silt.data.diffusion import DenoisingBatch
+from silt.config import MaskedBlockDenoisingConfig, TrainingConfig
 from silt.data.pipeline import TrainingData, load_training_data
-from silt.diffusion import denoising_loss
-from silt.models import DiffusionModel, LanguageModel, build_model
-
-
-def summed_next_token_nll(model: LanguageModel, batch: PackedBatch) -> torch.Tensor:
-    """Score every target, including EOS, using only its causal prefix."""
-    logits = model(batch.input_ids, packing=batch.packing)
-    return F.cross_entropy(logits, batch.target_ids, reduction="sum")
-
-
-def summed_loss(model: LanguageModel, batch: ModelBatch) -> torch.Tensor:
-    """Sum losses before normalizing by the number of original targets."""
-    if isinstance(model, DiffusionModel) and isinstance(batch, DenoisingBatch):
-        return denoising_loss(model, batch)
-    if isinstance(batch, PackedBatch):
-        return summed_next_token_nll(model, batch)
-    raise TypeError("Batch does not match the model objective")
+from silt.models import LanguageModel
+from silt.objectives import MaskedBlockDenoising, NextTokenPrediction
 
 
 @torch.no_grad()
@@ -42,16 +24,14 @@ def evaluate(
     data: TrainingData,
 ) -> tuple[float, dict[str, float]]:
     """Return token-weighted autoregressive NLL overall and per source."""
-    model.eval()
+    score = NextTokenPrediction(model).eval()
     total, count = 0.0, 0
     by_source = {}
     for source, batches in groupby(data.validation_batches(), key=itemgetter(0)):
         subtotal = torch.zeros((), device="cuda", dtype=torch.float64)
         size = 0
         for _, batch in batches:
-            subtotal += summed_next_token_nll(
-                model, batch.to("cuda", non_blocking=True)
-            )
+            subtotal += score(batch.to("cuda", non_blocking=True))
             size += batch.num_targets
         source_loss = subtotal.item()
         by_source[source] = source_loss / size
@@ -89,7 +69,12 @@ def train(args: argparse.Namespace) -> None:
         args.data, source=args.source, version=args.version, config=config
     )
     tokenizer = data.tokenizer
-    model = build_model(config.model, vocab_size=tokenizer.vocab_size).cuda()
+    model = LanguageModel(config.model, vocab_size=tokenizer.vocab_size)
+    objective = (
+        MaskedBlockDenoising(model)
+        if isinstance(config.objective, MaskedBlockDenoisingConfig)
+        else NextTokenPrediction(model)
+    ).cuda()
     params = sum(p.numel() for p in model.parameters())
     checkpoints = CheckpointManager.create(
         args.out,
@@ -99,6 +84,7 @@ def train(args: argparse.Namespace) -> None:
             "version": data.version,
             "documents": data.document_counts,
             "params": params,
+            "training_params": sum(p.numel() for p in objective.parameters()),
             "args": vars(args),
         },
     )
@@ -106,11 +92,11 @@ def train(args: argparse.Namespace) -> None:
     optimizer = torch.optim.AdamW(
         [
             {
-                "params": [p for p in model.parameters() if p.ndim >= 2],
+                "params": [p for p in objective.parameters() if p.ndim >= 2],
                 "weight_decay": config.weight_decay,
             },
             {
-                "params": [p for p in model.parameters() if p.ndim < 2],
+                "params": [p for p in objective.parameters() if p.ndim < 2],
                 "weight_decay": 0.0,
             },
         ],
@@ -131,15 +117,15 @@ def train(args: argparse.Namespace) -> None:
         lr = learning_rate(config, tokens_seen)
         for group in optimizer.param_groups:
             group["lr"] = lr
-        model.train()
+        objective.train()
         optimizer.zero_grad(set_to_none=True)
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            objective = summed_loss(model, batch.to("cuda", non_blocking=True)) / n
-        objective.backward()
-        torch.nn.utils.clip_grad_norm_(model.parameters(), config.max_grad_norm)
+            loss = objective(batch.to("cuda", non_blocking=True)) / n
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(objective.parameters(), config.max_grad_norm)
         optimizer.step()
 
-        total += objective.detach() * n
+        total += loss.detach() * n
         count += n
         if tokens_seen >= next_eval or step == config.training_steps:
             train_loss = total.item() / count
@@ -148,6 +134,7 @@ def train(args: argparse.Namespace) -> None:
                 val, by_source = evaluate(model, data)
             record = {
                 "step": step,
+                "objective": config.objective.type,
                 "tokens_seen": tokens_seen,
                 "tokens_by_source": dict(tokens_by_source),
                 "tokens_per_second": count / elapsed,
@@ -159,8 +146,6 @@ def train(args: argparse.Namespace) -> None:
                 "seconds": time.monotonic() - start,
                 "peak_memory_mb": torch.cuda.max_memory_allocated() / 1e6,
             }
-            if isinstance(model, DiffusionModel):
-                record["objective"] = model.config.type
 
             checkpoints.log_metrics(record)
             if val < best:

@@ -10,13 +10,11 @@ from torch.utils.data import DataLoader
 
 from silt.config import (
     DuplicateDownsamplingConfig,
-    MixedBlockDiffusionConfig,
+    MaskedBlockDenoisingConfig,
     TrainingConfig,
 )
-from silt.data import ModelBatch
 from silt.data.collator import build_next_token_batch
 from silt.data.dataset import PackedDataset, SampleReader
-from silt.data.diffusion import build_denoising_batch
 from silt.data.packing import PackedBatch
 from silt.data.sampler import (
     ShuffledSampler,
@@ -25,18 +23,20 @@ from silt.data.sampler import (
     downsample_duplicates,
 )
 from silt.data.splits import DocumentSplits, load_document_splits
+from silt.objectives.masking import DenoisingBatch, build_denoising_batch
 from silt.tokenizers import Tokenizer, load_tokenizer
 
 
 def read_training_batches(
-    readers: Mapping[str, SampleReader], *, config: TrainingConfig, mask_id: int
-) -> Iterator[ModelBatch]:
+    readers: Mapping[str, SampleReader], *, config: TrainingConfig
+) -> Iterator[PackedBatch | DenoisingBatch]:
     """Allocate the full target budget before fetching any samples or applying noise."""
     sampler = TokenBudgetSampler(
         {name: config.token_mixture.get(name, 1.0) for name in readers},
         tokens_per_batch=config.tokens_per_batch,
         seed=config.seeds.source_selection,
     )
+    objective = config.objective
     for batch_index in range(config.training_steps):
         token_budget_by_source = sampler.sample(batch_index)
         samples_by_source = {
@@ -45,13 +45,12 @@ def read_training_batches(
             if budget
         }
         batch = build_next_token_batch(samples_by_source)
-        if isinstance(config.model, MixedBlockDiffusionConfig):
+        if isinstance(objective, MaskedBlockDenoisingConfig):
             yield build_denoising_batch(
                 batch,
                 batch_index=batch_index,
-                mask_id=mask_id,
-                block_sizes=config.model.training_block_sizes,
-                seed=config.seeds.diffusion_noise,
+                block_sizes=objective.block_sizes,
+                seed=objective.noise_seed,
             )
         else:
             yield batch
@@ -84,7 +83,7 @@ class TrainingData:
         }
 
     @cached_property
-    def training_dataset(self) -> PackedDataset[ModelBatch]:
+    def training_dataset(self) -> PackedDataset[PackedBatch | DenoisingBatch]:
         """Prepare each source's static sampling policy once per snapshot."""
         config = self.config
         sources = {}
@@ -100,13 +99,11 @@ class TrainingData:
         return PackedDataset(
             sources=sources,
             tokenizer=self.tokenizer,
-            max_targets_per_sample=config.model.max_targets_per_sample,
-            read_batches=partial(
-                read_training_batches, config=config, mask_id=self.tokenizer.vocab_size
-            ),
+            max_targets_per_sample=config.max_targets_per_sample,
+            read_batches=partial(read_training_batches, config=config),
         )
 
-    def training_batches(self) -> Iterator[ModelBatch]:
+    def training_batches(self) -> Iterator[PackedBatch | DenoisingBatch]:
         """Create an independent iterator with position-based selection and noise."""
         return iter(self.create_dataloader(self.training_dataset))
 

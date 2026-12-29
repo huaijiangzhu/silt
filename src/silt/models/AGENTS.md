@@ -1,35 +1,29 @@
 # Transformer
 
-Keep causal prediction in `autoregressive.py` and block denoising in
-`diffusion.py`. `AutoregressiveModel` and `DiffusionModel` each own the token embedding,
-a `Transformer` and the LM head. Use `LanguageModel` for type annotations that
-accept either model. Build models with the fitted tokenizer vocabulary size.
-The shared Transformer consumes embeddings in [B, S, D] or [T, D] layout.
-Use `DiffusionModel.compute_hidden_states` to substitute the input-only mask embedding
-for denoising. During validation both models receive `SequencePacking` and
-use the token embedding directly with causal attention.
+`LanguageModel` owns the token embedding, Transformer and LM head. Construct
+it from `ModelConfig` and the fitted tokenizer vocabulary size. Keep block
+corruption, loss functions and any extra trainable vectors in
+[objectives](../objectives/AGENTS.md).
 
 Apply RMSNorm before attention, before the MLP and after the last block.
 Each site learns its own scale and uses a fixed epsilon of `1e-5` across
 precisions. The new parameter names make strict loading reject older
 LayerNorm checkpoints.
 
-## Autoregressive model
+## Inputs and attention
 
-The training loop calls `model(batch.input_ids, packing=batch.packing)` and
-keeps targets in the loss function. The padded benchmark passes a 2D token
-tensor to `model(input_ids)`. Generation calls `model.next_token_logits(input_ids)`
-to project just the final position of each row. `Transformer` returns contextual
-hidden states. `AutoregressiveModel.lm_head` projects them to vocabulary logits.
-Save token and noise embeddings at the model root.
-Transformer blocks and final normalization stay under `transformer.`.
+`model(input_ids, packing=batch.packing)` scores clean packed tokens.
+`model(input_ids)` takes a two-dimensional batch of equal-length prefixes.
+Generation calls `model.next_token_logits(input_ids)` to project only the last
+position of each prefix. The Transformer consumes embeddings shaped
+`[B, S, D]` or `[T, D]` and returns hidden states of the same shape.
 
 Build one attention mask per Transformer forward and share it across heads
-and layers. Batched generation uses SDPA with a boolean mask. Block IDs start
-at position zero and width one gives the usual causal mask. Packed training and
-validation use compiled FlexAttention with a BlockMask on CUDA. Keep attention
-probability dropout at zero for parity with batched SDPA. Embedding, projection
-and MLP dropout remain configurable.
+and layers. Batched generation uses SDPA with a causal mask. For packed
+training and validation, accept any `AttentionLayout` providing position
+IDs and an `allows_attention` predicate. Use it to build a FlexAttention
+`BlockMask` on CUDA. Keep attention probability dropout at zero for parity
+with SDPA. Embedding, projection and MLP dropout remain configurable.
 
 ## Rotary position embeddings
 
@@ -51,17 +45,3 @@ stores that matrix once. For an ablation, copy the preset, set only
 of 0.02.
 
 After attention changes, follow the [parity checks](../../../benchmarks/AGENTS.md).
-
-## Block diffusion
-
-Pack three blocks as [A, B, A′, B′, C′]. B′ sees clean A and noisy B′.
-The first position of both A and A′ is BOS or the carry token. Keep those
-copies separate so A′ cannot read clean targets through BOS. RoPE positions
-coincide for clean and noisy copies. At width 1 the queries are the shifted
-inputs in causal order.
-
-`BlockPacking.from_clean_prefixes` derives RoPE positions and the two
-visible ranges for each query. Pass the original K and V to FlexAttention.
-Keep sample isolation and causal or block visibility in the packing's
-`allows_attention` method. Check the masks on CPU and compare packed logits
-and gradients against independent prefixes on CUDA in `tests/test_mixed_blocks.py`.

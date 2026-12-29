@@ -4,7 +4,12 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
-from silt.config import AutoregressiveConfig, MixedBlockDiffusionConfig, TrainingConfig
+from silt.config import (
+    MaskedBlockDenoisingConfig,
+    ModelConfig,
+    NextTokenPredictionConfig,
+    TrainingConfig,
+)
 from tests import TINY_CONFIG_PATH
 
 
@@ -24,8 +29,12 @@ class ConfigTest(unittest.TestCase):
                 config.model_dump(mode="json"), json.loads(path.read_text())
             )
             self.assertEqual(config.precision, "bf16")
-            if path != TINY_CONFIG_PATH:
-                self.assertEqual(config.model.type, path.stem)
+            expected = (
+                MaskedBlockDenoisingConfig
+                if path.stem == "mixed_block_diffusion"
+                else NextTokenPredictionConfig
+            )
+            self.assertIsInstance(config.objective, expected)
             values = config.model_dump()
             values["model"]["n_head"] = 3
             with self.assertRaises(ValidationError):
@@ -93,28 +102,28 @@ class ConfigTest(unittest.TestCase):
         context = preset["model"]["context_length"]
         preset["tokens_per_batch"] = context
         config = TrainingConfig.model_validate(preset)
-        self.assertEqual(config.model.max_targets_per_sample, context)
-        preset["model"].update(
-            type="mixed_block_diffusion",
-            tokens_per_block=4,
-            training_block_sizes=[1, 4],
-        )
+        self.assertEqual(config.max_targets_per_sample, context)
+        preset["objective"] = {
+            "type": "masked_block_denoising",
+            "block_sizes": [1, 4],
+            "noise_seed": 45,
+        }
         config = TrainingConfig.model_validate(preset)
-        self.assertEqual(config.model.max_targets_per_sample, context - 1)
+        self.assertEqual(config.max_targets_per_sample, context - 1)
 
     def test_batch_budget_is_independent_of_context(self) -> None:
         """Allow any positive integer target budget for either objective."""
         preset = json.loads(TINY_CONFIG_PATH.read_text())
         preset["model"]["context_length"] = 32
         for objective in (
-            {"type": "autoregressive"},
+            {"type": "next_token_prediction"},
             {
-                "type": "mixed_block_diffusion",
-                "tokens_per_block": 4,
-                "training_block_sizes": [1, 4],
+                "type": "masked_block_denoising",
+                "noise_seed": 45,
+                "block_sizes": [1, 4],
             },
         ):
-            preset["model"].update(objective)
+            preset["objective"] = objective
             with self.subTest(objective=objective["type"]):
                 for budget in (1, 31, 33, 95, 96):
                     config = TrainingConfig.model_validate(
@@ -130,38 +139,44 @@ class ConfigTest(unittest.TestCase):
     def test_rotary_settings(self) -> None:
         """Require channel pairs within each head and a valid frequency base."""
         with self.assertRaisesRegex(ValidationError, "even attention head"):
-            AutoregressiveConfig(
-                n_layer=1, n_head=2, n_embd=6, context_length=8, dropout=0
-            )
-        config = AutoregressiveConfig(
-            n_layer=1, n_head=2, n_embd=8, context_length=8, dropout=0
-        )
+            ModelConfig(n_layer=1, n_head=2, n_embd=6, context_length=8, dropout=0)
+        config = ModelConfig(n_layer=1, n_head=2, n_embd=8, context_length=8, dropout=0)
         self.assertEqual(config.rope_theta, 10_000)
         for theta in (None, "100", 0, 1, float("inf"), float("nan")):
             with self.subTest(theta=theta), self.assertRaises(ValidationError):
-                AutoregressiveConfig.model_validate(
-                    {**config.model_dump(), "rope_theta": theta}
-                )
+                ModelConfig.model_validate({**config.model_dump(), "rope_theta": theta})
 
-    def test_model_types(self) -> None:
-        """Require a known model tag and validate only its own options."""
+    def test_objective_config(self) -> None:
+        """Keep objective-specific options out of the model and the AR path."""
         preset = json.loads(TINY_CONFIG_PATH.read_text())
-        self.assertIsInstance(
-            TrainingConfig.model_validate(preset).model, AutoregressiveConfig
-        )
-        model = preset["model"]
-        model.update(tokens_per_block=4, training_block_sizes=[1, 4, 8])
+        ar = TrainingConfig.model_validate(preset)
+        mixed = {
+            "type": "masked_block_denoising",
+            "block_sizes": [1, 4, 8],
+            "noise_seed": 45,
+        }
+        config = TrainingConfig.model_validate({**preset, "objective": mixed})
+        self.assertEqual(config.model, ar.model)
+        self.assertIsInstance(config.objective, MaskedBlockDenoisingConfig)
         with self.assertRaises(ValidationError):
-            TrainingConfig.model_validate(preset)
-        model["type"] = "mixed_block_diffusion"
-        config = TrainingConfig.model_validate(preset).model
-        self.assertIsInstance(config, MixedBlockDiffusionConfig)
-        with self.assertRaises(ValidationError):
-            config.tokens_per_block = 8
-        for invalid in (True, 0, "4", 4.0, 1, 2):
-            with self.subTest(value=invalid), self.assertRaises(ValidationError):
-                model["tokens_per_block"] = invalid
-                TrainingConfig.model_validate(preset)
+            config.objective.block_sizes = (1, 2)
+        for objective in (
+            {},
+            {"type": "unknown"},
+            {**mixed, "type": "next_token_prediction"},
+            {"type": "masked_block_denoising", "block_sizes": [1, 4]},
+            {**mixed, "noise_seed": -1},
+            {**mixed, "noise_seed": True},
+            *(
+                {**mixed, "block_sizes": widths}
+                for widths in ([], [1], [1, 1, 4], [0, 4], [True, 4], [1, 3], [1, "4"])
+            ),
+        ):
+            with self.subTest(objective=objective), self.assertRaises(ValidationError):
+                TrainingConfig.model_validate({**preset, "objective": objective})
+        for setting in ({"type": "autoregressive"}, {"block_sizes": [1, 4]}):
+            with self.subTest(setting=setting), self.assertRaises(ValidationError):
+                ModelConfig.model_validate({**preset["model"], **setting})
 
     def test_require_tokenizer_path(self) -> None:
         """Require a directory path and reject inline training settings."""

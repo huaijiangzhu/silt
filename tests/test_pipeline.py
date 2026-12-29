@@ -15,9 +15,9 @@ from torch.utils.data import DataLoader
 
 from silt.config import PredefinedSplitConfig, TrainingConfig
 from silt.data import PackedBatch, TokenBudgetSampler
-from silt.data.diffusion import DenoisingBatch
 from silt.data.pipeline import TrainingData, load_training_data
 from silt.data.splits import DocumentSplits
+from silt.objectives.masking import DenoisingBatch
 from silt.tokenizers import UnicodeBPE, save_tokenizer
 from tests import TINY_CONFIG_PATH
 
@@ -148,12 +148,12 @@ class TrainingDataTest(unittest.TestCase):
             draws = []
             for mixed in (False, True):
                 if mixed:
-                    base["model"].update(
-                        type="mixed_block_diffusion",
-                        context_length=16,
-                        tokens_per_block=4,
-                        training_block_sizes=[1, 4, 8],
-                    )
+                    base["model"]["context_length"] = 16
+                    base["objective"] = {
+                        "type": "masked_block_denoising",
+                        "noise_seed": 45,
+                        "block_sizes": [1, 4, 8],
+                    }
                     base["document_selection"]["default"] = {
                         "type": "downsample_duplicates",
                         "exponent": 1.0,
@@ -180,7 +180,7 @@ class TrainingDataTest(unittest.TestCase):
                     else:
                         self.assertLessEqual(
                             batch.packing.sample_offsets.diff().max().item(),
-                            config.model.max_targets_per_sample,
+                            config.max_targets_per_sample,
                         )
                 self.assertEqual(len(history), 32)
                 draws.append(history)
@@ -333,11 +333,11 @@ class TrainingDataTest(unittest.TestCase):
             save_tokenizer(tokenizer, Path(tmp) / "tokenizer.json")
             data = load_training_data(path, source="all", version=1, config=config)
             settings = config.model_dump()
-            settings["model"].update(
-                type="mixed_block_diffusion",
-                tokens_per_block=4,
-                training_block_sizes=[1, 4, 8],
-            )
+            settings["objective"] = {
+                "type": "masked_block_denoising",
+                "noise_seed": 45,
+                "block_sizes": [1, 4, 8],
+            }
             mixed = load_training_data(
                 path,
                 source="all",
@@ -346,7 +346,7 @@ class TrainingDataTest(unittest.TestCase):
             )
         batches = list(data.validation_batches())
         with patch(
-            "silt.data.diffusion.masking.sample_block_sizes",
+            "silt.objectives.masking.sample_block_sizes",
             side_effect=AssertionError("validation must not sample block sizes"),
         ):
             for (source, expected), (other, actual) in zip(
@@ -378,11 +378,11 @@ class TrainingDataTest(unittest.TestCase):
         settings = TrainingConfig.model_validate_json(
             TINY_CONFIG_PATH.read_bytes()
         ).model_dump()
-        settings["model"].update(
-            type="mixed_block_diffusion",
-            tokens_per_block=4,
-            training_block_sizes=[1, 4, 8],
-        )
+        settings["objective"] = {
+            "type": "masked_block_denoising",
+            "noise_seed": 45,
+            "block_sizes": [1, 4, 8],
+        }
         settings["split"] = {"type": "predefined"}
         settings["document_selection"]["default"] = {
             "type": "downsample_duplicates",
@@ -416,7 +416,7 @@ class TrainingDataTest(unittest.TestCase):
             config.prefetch_depth = 0
             reference = load_training_data(path, source="all", version=1, config=config)
 
-            settings["seeds"]["diffusion_noise"] = 123
+            settings["objective"]["noise_seed"] = 123
             settings["prefetch_depth"] = 0
             changed = load_training_data(
                 path,

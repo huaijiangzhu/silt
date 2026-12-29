@@ -3,13 +3,13 @@
 import torch
 
 from silt.inference.utf8 import mask_invalid_utf8
-from silt.models import AutoregressiveModel
+from silt.models import LanguageModel
 from silt.tokenizers import SpecialToken
 
 
 @torch.inference_mode()
 def generate_tokens(
-    model: AutoregressiveModel, count: int, temperature: float
+    model: LanguageModel, count: int, temperature: float
 ) -> torch.Tensor:
     """Extend each prefix until EOS or the context limit."""
     input_ids = torch.full((count, 1), SpecialToken.BOS, dtype=torch.long)

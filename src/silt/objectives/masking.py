@@ -5,12 +5,12 @@ from typing import Self
 
 import torch
 
-from silt.data.diffusion.blocks import (
+from silt.data.packing import PackedBatch
+from silt.objectives.block_attention import (
     BlockPacking,
     pack_mixed_blocks,
     sample_block_sizes,
 )
-from silt.data.packing import PackedBatch
 
 
 @dataclass(frozen=True)
@@ -63,7 +63,6 @@ def build_denoising_batch(
     batch: PackedBatch,
     *,
     batch_index: int,
-    mask_id: int,
     block_sizes: tuple[int, ...],
     seed: int,
 ) -> DenoisingBatch:
@@ -75,7 +74,7 @@ def build_denoising_batch(
     rng = torch.Generator().manual_seed(seed + batch_index)
     count = len(batch.packing.sample_offsets) - 1
     widths = sample_block_sizes(count, block_sizes, rng)
-    blocks = pack_mixed_blocks(batch, widths, mask_id)
+    blocks = pack_mixed_blocks(batch, widths)
 
     # Width one already has shifted clean inputs. Give each AR target unit
     # weight, even when a neighboring diffusion block has no masked tokens.

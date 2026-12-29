@@ -1,4 +1,4 @@
-"""Causal next-token prediction."""
+"""A language model shared by training, validation and generation."""
 
 from collections.abc import Callable
 from typing import Self
@@ -6,17 +6,17 @@ from typing import Self
 import torch
 from torch import nn
 
-from silt.config import AutoregressiveConfig
-from silt.data import SequencePacking
+from silt.config import ModelConfig
+from silt.models.attention import AttentionLayout
 from silt.models.initialization import build_lm_head, initialize_weights
 from silt.models.transformer import Transformer
 
 
-class AutoregressiveModel(nn.Module):
+class LanguageModel(nn.Module):
     """Predict the next token from each prefix."""
 
-    def __init__(self, config: AutoregressiveConfig, *, vocab_size: int) -> None:
-        """Compose the input table, causal Transformer and vocabulary projection."""
+    def __init__(self, config: ModelConfig, *, vocab_size: int) -> None:
+        """Compose the input table, Transformer and vocabulary projection."""
         super().__init__()
         self.config = config
         self.token_embedding = nn.Embedding(vocab_size, config.n_embd)
@@ -36,7 +36,7 @@ class AutoregressiveModel(nn.Module):
         return self
 
     def forward(
-        self, input_ids: torch.Tensor, *, packing: SequencePacking | None = None
+        self, input_ids: torch.Tensor, *, packing: AttentionLayout | None = None
     ) -> torch.Tensor:
         """Return next-token logits at each position."""
         input_embeddings = self.token_embedding(input_ids)

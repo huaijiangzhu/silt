@@ -77,6 +77,7 @@ class TrainingTest(unittest.TestCase):
             settings = json.loads((run / "config.json").read_text())
             self.assertEqual(settings, preset)
             metadata = json.loads((run / "metadata.json").read_text())
+            self.assertEqual(metadata["training_params"], metadata["params"])
             self.assertNotIn("tokenizer", metadata)
             self.assertEqual(metadata["version"], 1)
             self.assertEqual(metadata["documents"], {"train": 58, "val": 2})
@@ -92,6 +93,7 @@ class TrainingTest(unittest.TestCase):
                 for line in (run / "metrics.jsonl").read_text().splitlines()
             ]
             last = metrics[-1]
+            self.assertEqual(last["objective"], "next_token_prediction")
             # Eight full 84-target batches cross the 657-token threshold.
             self.assertEqual(last["tokens_seen"], 672)
             self.assertEqual(last["step"], 8)

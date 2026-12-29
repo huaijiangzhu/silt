@@ -3,8 +3,8 @@ import unittest
 
 import torch
 
-from silt.config import AutoregressiveConfig
-from silt.models import AutoregressiveModel, FullAttention
+from silt.config import ModelConfig
+from silt.models import FullAttention, LanguageModel
 from silt.models.rotary_position_embedding import (
     RotaryPositionEmbedding,
     apply_rope,
@@ -39,9 +39,7 @@ class RotaryPositionEmbeddingTest(unittest.TestCase):
 
     def test_attention_rotates_only_queries_and_keys(self) -> None:
         """Identical values must yield identical outputs at every position."""
-        config = AutoregressiveConfig(
-            n_layer=1, n_head=1, n_embd=4, context_length=3, dropout=0
-        )
+        config = ModelConfig(n_layer=1, n_head=1, n_embd=4, context_length=3, dropout=0)
         attention = FullAttention(config)
         rotations = RotaryPositionEmbedding(4, 3, theta=10_000)(torch.arange(3))
         inputs = torch.ones(1, 3, 4)
@@ -51,7 +49,7 @@ class RotaryPositionEmbeddingTest(unittest.TestCase):
 
     def test_configured_frequencies(self) -> None:
         """Look up rotations once for all layers using the configured frequency base."""
-        config = AutoregressiveConfig(
+        config = ModelConfig(
             n_layer=2,
             n_head=2,
             n_embd=8,
@@ -59,8 +57,8 @@ class RotaryPositionEmbeddingTest(unittest.TestCase):
             dropout=0,
             rope_theta=100,
         )
-        restored = AutoregressiveConfig.model_validate_json(config.model_dump_json())
-        model = AutoregressiveModel(restored, vocab_size=16)
+        restored = ModelConfig.model_validate_json(config.model_dump_json())
+        model = LanguageModel(restored, vocab_size=16)
         rotary_position_embedding = model.transformer.rotary_position_embedding
         calls = []
         rotary_position_embedding.register_forward_hook(

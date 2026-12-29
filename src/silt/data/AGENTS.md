@@ -92,23 +92,15 @@ the validation worker between evaluations and finish one pass before the next.
 
 With `split_to_fit=False`, defer a whole sample if it would overflow a
 nonempty batch. Keep the final partial batch. If the training budget is
-smaller than one sample, evaluate that sample on its own. Both models score
+smaller than one sample, evaluate that sample on its own. Both training presets score
 clean causal inputs with up to `context_length` targets per sample.
 Include every target, including EOS, in the NLL.
 
-## Mixed block batches
+## Training batches
 
-`pack_mixed_blocks` in `diffusion/blocks.py` maps each original target to one
-prediction slot. Split before drawing widths, reserving the first of
-`context_length` positions for BOS or a carry token. Width 1 keeps the
-shifted input stream. At larger widths keep position zero visible inside
-the first block and exclude it from masking and loss. Never borrow text
-from another sample to fill a tail.
-See [block attention](../models/AGENTS.md#block-diffusion).
-
-`build_denoising_batch` in `diffusion/masking.py` starts from a shifted
-`PackedBatch`. Seed the local noise generator using the diffusion seed and
-batch index. Sample widths and draw noise only for real diffusion targets.
-A partial block with one token still uses its sampled width.
-Only width 1 receives AR supervision. Keep the prediction slots,
-labels and weights in identical order. See `tests/test_masking.py`.
+Start with a clean `PackedBatch` for either objective. For mixed training,
+reserve one context position for BOS or a carry token before sampling widths.
+Run [masking and block packing](../objectives/AGENTS.md) in the CPU loader
+after the source token counts have been determined. Pass only configuration
+and data to workers. The model and its trainable objective stay in the
+training process.

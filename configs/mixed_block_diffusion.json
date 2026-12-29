@@ -1,7 +1,6 @@
 {
   "tokenizer": "tokenizers/silt-v1",
   "model": {
-    "type": "mixed_block_diffusion",
     "n_layer": 4,
     "n_head": 4,
     "n_embd": 128,
@@ -9,14 +8,16 @@
     "context_length": 256,
     "rope_theta": 10000,
     "tie_word_embeddings": true,
-    "attention_dropout": 0.0,
-    "tokens_per_block": 4,
-    "noise_type": "masked",
-    "training_block_sizes": [
+    "attention_dropout": 0.0
+  },
+  "objective": {
+    "type": "masked_block_denoising",
+    "block_sizes": [
       1,
       4,
       8
-    ]
+    ],
+    "noise_seed": 45
   },
   "split": {
     "type": "predefined",
@@ -41,8 +42,7 @@
     "model": 42,
     "data_loader": 42,
     "source_selection": 43,
-    "document_order": 46,
-    "diffusion_noise": 45
+    "document_order": 46
   },
   "learning_rate": 0.001,
   "min_learning_rate": 0.0001,

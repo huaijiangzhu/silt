@@ -12,8 +12,8 @@
 !/src/silt/inference/*.py
 !/src/silt/data/
 !/src/silt/data/*.py
-!/src/silt/data/diffusion/
-!/src/silt/data/diffusion/*.py
+!/src/silt/objectives/
+!/src/silt/objectives/*.py
 !/src/silt/models/
 !/src/silt/models/*.py
 !/src/silt/tokenizers/
@@ -40,6 +40,7 @@
 !/src/silt/data/AGENTS.md
 !/src/silt/tokenizers/AGENTS.md
 !/src/silt/models/AGENTS.md
+!/src/silt/objectives/AGENTS.md
 !/benchmarks/AGENTS.md
 !/configs/AGENTS.md
 !/src/silt/AGENTS.md

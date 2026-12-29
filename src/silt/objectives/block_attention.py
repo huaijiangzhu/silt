@@ -11,6 +11,10 @@ from silt.data.packing import (
     expand_ranges,
 )
 
+# An input-only placeholder outside every tokenizer's nonnegative vocabulary.
+# MaskedBlockDenoising substitutes its own embedding before the Transformer.
+MASK_ID = -1
+
 
 @dataclass(frozen=True)
 class BlockPacking:
@@ -100,9 +104,7 @@ def _pack_attention(
     )
 
 
-def pack_mixed_blocks(
-    batch: PackedBatch, widths: torch.Tensor, mask_id: int
-) -> MixedBlocks:
+def pack_mixed_blocks(batch: PackedBatch, widths: torch.Tensor) -> MixedBlocks:
     """Pack full clean prefixes and noisy blocks with BOS inside block zero.
 
     For width four, [BOS, a, b, c, d, EOS] becomes
@@ -119,7 +121,7 @@ def pack_mixed_blocks(
     starts = cumulative_offsets(input_lengths)[:-1]
     packing = _pack_attention(clean_counts, noisy_counts, widths, starts)
 
-    input_ids = batch.input_ids.new_full(packing.position_ids.shape, mask_id)
+    input_ids = batch.input_ids.new_full(packing.position_ids.shape, MASK_ID)
     source_starts = batch.packing.sample_offsets[:-1]
     clean_lengths = clean_counts * widths
     input_ids[expand_ranges(starts, clean_lengths)] = batch.input_ids[
