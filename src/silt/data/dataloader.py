@@ -2,11 +2,12 @@
 
 from collections import Counter
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 
 import torch
-from torch.utils.data import DataLoader
 
 from silt.data.collator import PackedBatch, collate_packed_batch
+from silt.data.dataset import DocumentDataset
 from silt.data.packing import split_into_samples
 
 
@@ -44,30 +45,36 @@ def create_dataloader(
         raise ValueError("Training stream ended with an incomplete batch")
 
 
-def create_validation_dataloader(
-    documents: Iterable[torch.Tensor],
-    *,
-    max_targets_per_sample: int,
-    tokens_per_batch: int,
-) -> DataLoader[PackedBatch]:
-    """Greedily group whole validation samples once in snapshot order."""
-    if tokens_per_batch < max_targets_per_sample:
-        raise ValueError("Validation samples must fit the batch budget")
-    samples = split_into_samples(documents, max_targets_per_sample)
-    groups = []
-    start = count = 0
-    for i, sample in enumerate(samples):
-        targets = len(sample) - 1
-        if count + targets > tokens_per_batch:
-            groups.append(range(start, i))
-            start = i
-            count = 0
-        count += targets
-    if count:
-        groups.append(range(start, len(samples)))
-    return DataLoader(
-        samples,
-        batch_sampler=groups,
-        collate_fn=collate_packed_batch,
-        generator=torch.Generator(),
-    )
+@dataclass(frozen=True)
+class ValidationDataLoader:
+    """Yield a fresh pass of packed batches in document order on each iteration."""
+
+    documents: DocumentDataset
+    max_targets_per_sample: int
+    tokens_per_batch: int
+
+    def __post_init__(self) -> None:
+        """Require enough space for a complete sample."""
+        if not 0 < self.max_targets_per_sample <= self.tokens_per_batch:
+            raise ValueError("Validation samples must fit the batch budget")
+
+    def __iter__(self) -> Iterator[PackedBatch]:
+        """Group complete samples greedily and preserve the final partial batch."""
+        samples = []
+        remaining = self.tokens_per_batch
+        for sample in split_into_samples(self.documents, self.max_targets_per_sample):
+            targets = len(sample) - 1
+            if targets > remaining:
+                yield collate_packed_batch(samples)
+                samples = []
+                remaining = self.tokens_per_batch
+
+            samples.append(sample)
+            remaining -= targets
+            if remaining == 0:
+                yield collate_packed_batch(samples)
+                samples = []
+                remaining = self.tokens_per_batch
+
+        if samples:
+            yield collate_packed_batch(samples)

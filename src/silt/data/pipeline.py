@@ -5,11 +5,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import torch
-from torch.utils.data import DataLoader
 
 from silt.config import TrainingConfig
 from silt.data.collator import PackedBatch
-from silt.data.dataloader import create_dataloader, create_validation_dataloader
+from silt.data.dataloader import ValidationDataLoader, create_dataloader
 from silt.data.dataset import DocumentDataset
 from silt.data.packing import pack_sequences
 from silt.data.sampler import keep_probabilities, mix_datasets, sample_documents
@@ -23,7 +22,7 @@ class TrainingData:
 
     tokenizer: Tokenizer
     training_batches: Iterator[PackedBatch]
-    validation_loaders: dict[str, DataLoader[PackedBatch]]
+    validation_loaders: dict[str, ValidationDataLoader]
     document_counts: dict[str, int]
     version: int
 
@@ -35,7 +34,7 @@ def load_training_data(
     version: int | None,
     config: TrainingConfig,
 ) -> TrainingData:
-    """Encode the selected snapshot with a previously trained vocabulary."""
+    """Split the snapshot and prepare loaders without encoding any documents."""
     tokenizer = load_tokenizer(config.tokenizer / "tokenizer.json")
     splits, version = load_document_splits(
         path, source=source, version=version, config=config.split
@@ -66,7 +65,7 @@ def load_training_data(
         mixture, tokens_per_batch=config.tokens_per_batch
     )
     validation_loaders = {
-        name: create_validation_dataloader(
+        name: ValidationDataLoader(
             DocumentDataset(texts, tokenizer),
             max_targets_per_sample=max_targets,
             tokens_per_batch=config.tokens_per_batch,

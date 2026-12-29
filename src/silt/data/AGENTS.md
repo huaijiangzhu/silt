@@ -30,7 +30,9 @@ A lone distinct candidate stays in training if published validation exists.
 Reject empty training or validation sets. Test rows never reach evaluation.
 
 Only `silt-train-tokenizer` fits Unicode BPE, using the resulting training texts.
-`DocumentDataset` caches each complete tokenized document with BOS and EOS.
+`DocumentDataset` keeps the split's raw texts in memory. Indexing a row encodes
+the complete document with BOS and EOS. Keep the resulting tensor only while
+its samples are in use. A repeated draw encodes the document again.
 
 ## Training mixture
 
@@ -38,7 +40,8 @@ Only `silt-train-tokenizer` fits Unicode BPE, using the resulting training texts
    Each copy is kept with probability `frequency ** -frequency_exponent`.
    Count exact matches within this source's training split. With exponent 0.5
    each of 16 copies has a 1 in 4 chance of being kept. If a pass would be
-   empty, draw one document according to the same probabilities.
+   empty, draw one document according to the same probabilities. Draw indices
+   before encoding so skipped rows and idle sources cost no tokenization.
 2. `pack_sequences` fills groups of exactly `model.context_length` targets
    within each source. Keep filling across passes, including for tiny sources.
    A group holds views of the original documents. Split at the remaining
@@ -63,8 +66,11 @@ shares. Counts refer to original targets before diffusion masking.
 
 ## Validation
 
-Keep validation finite and in snapshot order per source. Split at the model's
-sample limit and greedily batch complete samples, including the partial tail.
+`ValidationDataLoader` creates an independent iterator for each pass and yields
+`PackedBatch` directly. Encode documents in snapshot order per source. Split at
+the model's sample limit and greedily batch complete samples. Yield full batches
+immediately and keep the partial tail. Restart the stream for each evaluation
+without caching lengths, samples or batches.
 Do not resample, reweight, or split at training group boundaries. Test
 that every transition including EOS appears exactly once.
 

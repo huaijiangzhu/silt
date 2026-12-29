@@ -1,12 +1,13 @@
 import unittest
+from unittest.mock import call, patch
 
 import torch
 
 from silt.data import (
     DocumentDataset,
+    ValidationDataLoader,
     collate_packed_batch,
     create_dataloader,
-    create_validation_dataloader,
     pack_sequences,
 )
 from silt.tokenizers import SpecialToken, UnicodeBPE
@@ -44,15 +45,51 @@ class DataLoaderTest(unittest.TestCase):
         dataset = DocumentDataset(
             ["ab", "c", "de", "fgh"], UnicodeBPE(list("abcdefgh"), [])
         )
-        loader = create_validation_dataloader(
+        loader = ValidationDataLoader(
             dataset, max_targets_per_sample=4, tokens_per_batch=5
         )
         for _ in range(2):
             self.assertEqual([b.target_ids.numel() for b in loader], [5, 3, 4])
         with self.assertRaises(ValueError):
-            create_validation_dataloader(
-                dataset, max_targets_per_sample=4, tokens_per_batch=3
+            ValidationDataLoader(dataset, max_targets_per_sample=4, tokens_per_batch=3)
+
+    def test_independent_validation_passes(self) -> None:
+        """Starting another pass must not reset or advance an existing iterator."""
+        tokenizer = UnicodeBPE(list("abcdef"), [])
+        loader = ValidationDataLoader(
+            DocumentDataset(["abc", "def"], tokenizer),
+            max_targets_per_sample=2,
+            tokens_per_batch=4,
+        )
+        first = iter(loader)
+        second = iter(loader)
+        for text in ("abc", "def"):
+            expected = tokenizer.encode(text)[1:]
+            self.assertEqual(next(first).target_ids.tolist(), expected)
+            self.assertEqual(next(second).target_ids.tolist(), expected)
+        self.assertIsNone(next(first, None))
+        self.assertIsNone(next(second, None))
+
+    def test_validation_encodes_on_demand(self) -> None:
+        """An exact batch boundary must not request the next validation row."""
+        tokenizer = UnicodeBPE(list("abcdef"), [])
+        with patch.object(tokenizer, "encode", wraps=tokenizer.encode) as encode:
+            loader = ValidationDataLoader(
+                DocumentDataset(["abc", "d", "ef"], tokenizer),
+                max_targets_per_sample=2,
+                tokens_per_batch=4,
             )
+            batches = iter(loader)
+            encode.assert_not_called()
+            self.assertEqual(next(batches).target_ids.numel(), 4)
+            encode.assert_called_once_with("abc")
+            self.assertEqual([b.target_ids.numel() for b in batches], [4, 1])
+            self.assertEqual(
+                encode.call_args_list, [call("abc"), call("d"), call("ef")]
+            )
+            encode.reset_mock()
+            self.assertEqual(next(iter(loader)).target_ids.numel(), 4)
+            encode.assert_called_once_with("abc")
 
     def test_pack_across_documents_and_context_boundaries(self) -> None:
         """The last target of a cut becomes the next segment's first input."""
