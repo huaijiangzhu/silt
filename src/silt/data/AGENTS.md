@@ -62,11 +62,13 @@ draws and the model RNG.
 Each sample holds one conditioning token followed by its targets. At a cut,
 carry the last target into the next sample as input. Never insert BOS or EOS
 at a cut. `build_next_token_batch` shifts the samples from all selected
-sources independently, then creates the input, target and offset tensors
-once per model batch.
-`PackedBatch` contains those flat token arrays, per-source target counts
-and `sample_offsets` including the exclusive end. Leave positions within
-samples and attention rules to the [training objectives](../objectives/AGENTS.md).
+sources independently, then creates three tensors per batch.
+`PackedBatch` holds input IDs, target IDs, `positions_in_sample` and per-source
+target counts. Positions are int32 and restart at zero for every sample,
+including continuations of a long document. The denoising objective uses
+`sample_offsets` on CPU. Derive them on demand from the zero positions
+and append the exclusive end. Keep attention rules in the
+[training objectives](../objectives/AGENTS.md).
 
 ## Positional sampling
 

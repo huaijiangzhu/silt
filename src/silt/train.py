@@ -16,7 +16,7 @@ from silt.config import MaskedBlockDenoisingConfig, TrainingConfig
 from silt.data.dataloader import DataLoader, load_training_data
 from silt.models import LanguageModel
 from silt.objectives import MaskedBlockDenoising, NextTokenPrediction
-from silt.training_step import CUDAGraphTrainingStep, TrainingStep
+from silt.training_step import TrainingStep
 
 
 @torch.no_grad()
@@ -98,8 +98,6 @@ def train_model(args: argparse.Namespace, loader: DataLoader) -> None:
     print("cuda", params, "parameters", loader.document_counts, flush=True)
     objective.train()
     update = TrainingStep(objective, config)
-    if config.use_cuda_graph:
-        update = CUDAGraphTrainingStep(update, config.tokens_per_batch)
     best = float("inf")
     tokens_seen = 0
     tokens_by_source: Counter[str] = Counter()

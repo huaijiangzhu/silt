@@ -15,11 +15,10 @@ Pass `positions_in_sample` and `attention_mask` explicitly to the model.
 Positions count from zero in each sample. Packed indices address the
 concatenated input and are used for attention visibility and the LM head.
 
-`build_next_token_positions_and_attention_mask` derives each token's
-sample start from `PackedBatch.sample_offsets`. Subtract that start from
-the token index for RoPE. Allow keys from the start through the query.
-Pass the known token count to `repeat_interleave` to avoid synchronizing
-with the GPU for the output length.
+Use the same `PackedBatch.positions_in_sample` for RoPE and
+`build_next_token_attention_mask`. Subtract the query's position within its
+sample from its packed index to find the sample start. Allow keys from
+that start through the query, inclusive.
 
 ## Masked block denoising
 

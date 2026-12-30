@@ -1,10 +1,108 @@
 """Run one optimizer update, eagerly or by replaying a fixed-shape CUDA graph."""
 
+from __future__ import annotations
+
+from collections.abc import Callable
+from functools import wraps
+
 import torch
 
 from silt.config import TrainingConfig
 from silt.data import PackedBatch
 from silt.objectives import MaskedBlockDenoising, NextTokenPrediction
+
+
+class BatchBuffer:
+    """Keep the three packed arrays at the same addresses across updates."""
+
+    def __init__(self, tokens_per_batch: int, device: torch.device) -> None:
+        """Allocate exactly one entry per target in each array."""
+        self.input_ids = torch.empty(tokens_per_batch, dtype=torch.long, device=device)
+        self.target_ids = torch.empty_like(self.input_ids)
+        self.positions_in_sample = torch.empty(
+            tokens_per_batch, dtype=torch.int32, device=device
+        )
+
+    def copy_from(self, batch: PackedBatch) -> PackedBatch:
+        """Refresh the arrays and return a view valid until the next copy."""
+        if batch.num_targets != self.target_ids.numel():
+            raise ValueError("CUDA graph replay requires a full training batch")
+        self.input_ids.copy_(batch.input_ids, non_blocking=True)
+        self.target_ids.copy_(batch.target_ids, non_blocking=True)
+        self.positions_in_sample.copy_(batch.positions_in_sample, non_blocking=True)
+        return PackedBatch(
+            self.input_ids,
+            self.target_ids,
+            self.positions_in_sample,
+            batch.tokens_by_source,
+        )
+
+
+class TrainingGraph:
+    """Own the capture stream, graph and buffers for one training run."""
+
+    def __init__(self, config: TrainingConfig) -> None:
+        """Use real training updates to initialize kernels and lazy AdamW state."""
+        device = torch.device("cuda")
+        self.batch_buffer = BatchBuffer(config.tokens_per_batch, device)
+        self.learning_rate_buffer = torch.empty((), device=device)
+        self.loss_buffer: torch.Tensor | None = None
+        self.capture_stream = torch.cuda.Stream(device=device)
+        self.graph = torch.cuda.CUDAGraph()
+        self.warmup_steps_remaining = 3
+
+
+def capture_cuda_graph(
+    update: Callable[..., torch.Tensor],
+) -> Callable[..., torch.Tensor]:
+    """Capture the fixed-shape AR update once per TrainingStep instance."""
+
+    @wraps(update)
+    def run(
+        self: TrainingStep,
+        batch: PackedBatch,
+        *,
+        batch_index: int,
+        learning_rate: float,
+    ) -> torch.Tensor:
+        """Use each batch once, including the warmup and capture batches."""
+        state = self.cuda_graph
+        if state is None:
+            return update(
+                self, batch, batch_index=batch_index, learning_rate=learning_rate
+            )
+
+        batch = state.batch_buffer.copy_from(batch)
+        state.learning_rate_buffer.fill_(learning_rate)
+        if state.warmup_steps_remaining:
+            training_stream = torch.cuda.current_stream()
+            state.capture_stream.wait_stream(training_stream)
+            with torch.cuda.stream(state.capture_stream):
+                loss = update(
+                    self,
+                    batch,
+                    batch_index=batch_index,
+                    learning_rate=state.learning_rate_buffer,
+                )
+            training_stream.wait_stream(state.capture_stream)
+            loss.record_stream(training_stream)
+            state.warmup_steps_remaining -= 1
+            return loss
+
+        if state.loss_buffer is None:
+            # AR uses only device inputs. Its computation is independent of batch_index.
+            with torch.cuda.graph(state.graph, stream=state.capture_stream):
+                state.loss_buffer = update(
+                    self,
+                    batch,
+                    batch_index=batch_index,
+                    learning_rate=state.learning_rate_buffer,
+                )
+        # Capture records operations. The first replay executes the capture batch.
+        state.graph.replay()
+        return state.loss_buffer.clone()
+
+    return run
 
 
 class TrainingStep:
@@ -18,6 +116,7 @@ class TrainingStep:
         """Optimize all objective parameters, decaying only matrices and embeddings."""
         self.objective = objective
         self.max_grad_norm = config.max_grad_norm
+        self.cuda_graph = TrainingGraph(config) if config.use_cuda_graph else None
         self.optimizer = torch.optim.AdamW(
             [
                 {
@@ -35,6 +134,7 @@ class TrainingStep:
             capturable=config.use_cuda_graph,
         )
 
+    @capture_cuda_graph
     def __call__(
         self,
         batch: PackedBatch,
@@ -52,70 +152,3 @@ class TrainingStep:
         torch.nn.utils.clip_grad_norm_(self.objective.parameters(), self.max_grad_norm)
         self.optimizer.step()
         return loss.detach()
-
-
-def copy_to_graph_inputs(batch: PackedBatch, buffers: PackedBatch) -> None:
-    """Refresh the fixed-size token and boundary arrays used by the graph."""
-    if batch.num_targets != buffers.num_targets:
-        raise ValueError("CUDA graph replay requires a full training batch")
-    buffers.input_ids.copy_(batch.input_ids, non_blocking=True)
-    buffers.target_ids.copy_(batch.target_ids, non_blocking=True)
-    # Repeated end offsets have zero length. Clear stale boundaries when
-    # the new batch contains fewer samples, without padding any tokens.
-    count = batch.sample_offsets.numel()
-    buffers.sample_offsets[:count].copy_(batch.sample_offsets, non_blocking=True)
-    buffers.sample_offsets[count:].fill_(batch.num_targets)
-
-
-class CUDAGraphTrainingStep:
-    """Stage fresh AR inputs and replay the complete update at stable GPU addresses."""
-
-    def __init__(self, step: TrainingStep, tokens_per_batch: int) -> None:
-        """Reserve space for up to one sample per target, plus the final boundary."""
-        self.step = step
-        self.inputs = PackedBatch(
-            input_ids=torch.empty(tokens_per_batch, dtype=torch.long, device="cuda"),
-            target_ids=torch.empty(tokens_per_batch, dtype=torch.long, device="cuda"),
-            sample_offsets=torch.empty(
-                tokens_per_batch + 1, dtype=torch.long, device="cuda"
-            ),
-        )
-        self.learning_rate = torch.empty((), device="cuda")
-        self.stream = torch.cuda.Stream()
-        self.graph = torch.cuda.CUDAGraph()
-        self.captured_loss: torch.Tensor | None = None
-        # The first real updates initialize kernels and lazy optimizer state.
-        self.warmup_steps_remaining = 3
-
-    def __call__(
-        self, batch: PackedBatch, *, batch_index: int, learning_rate: float
-    ) -> torch.Tensor:
-        """Use each batch once, including the warmup and capture batches."""
-        copy_to_graph_inputs(batch, self.inputs)
-        self.learning_rate.fill_(learning_rate)
-
-        if self.warmup_steps_remaining:
-            caller = torch.cuda.current_stream()
-            self.stream.wait_stream(caller)
-            with torch.cuda.stream(self.stream):
-                loss = self.step(
-                    self.inputs,
-                    batch_index=batch_index,
-                    learning_rate=self.learning_rate,
-                )
-            caller.wait_stream(self.stream)
-            loss.record_stream(caller)
-            self.warmup_steps_remaining -= 1
-            return loss
-
-        if self.captured_loss is None:
-            # Only AR can be captured. Its computation is independent of batch_index.
-            with torch.cuda.graph(self.graph, stream=self.stream):
-                self.captured_loss = self.step(
-                    self.inputs,
-                    batch_index=batch_index,
-                    learning_rate=self.learning_rate,
-                )
-        # Capture records operations. The first replay executes the capture batch.
-        self.graph.replay()
-        return self.captured_loss.clone()

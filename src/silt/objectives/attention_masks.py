@@ -9,22 +9,14 @@ samples into one stream and share the mask across heads.
 import torch
 from torch.nn.attention.flex_attention import BlockMask, create_block_mask
 
-from silt.data.packing import PackedBatch
-
 compiled_create_block_mask = torch.compile(
     create_block_mask, dynamic=True, fullgraph=True
 )
 
 
-def build_next_token_positions_and_attention_mask(
-    batch: PackedBatch,
-) -> tuple[torch.Tensor, BlockMask]:
-    """Restart positions at each sample and restrict each query to its own prefix."""
-    length = batch.input_ids.numel()
-    offsets = batch.sample_offsets
-    # Giving the output size keeps repeat_interleave from reading a CUDA scalar.
-    sample_starts = offsets[:-1].repeat_interleave(offsets.diff(), output_size=length)
-    positions_in_sample = torch.arange(length, device=offsets.device) - sample_starts
+def build_next_token_attention_mask(positions_in_sample: torch.Tensor) -> BlockMask:
+    """Restrict each query to the prefix of its own sample."""
+    length = positions_in_sample.numel()
 
     def compute_attention_mask_entry(
         _batch_index: torch.Tensor,
@@ -32,18 +24,17 @@ def build_next_token_positions_and_attention_mask(
         query_index: torch.Tensor,
         key_index: torch.Tensor,
     ) -> torch.Tensor:
-        sample_start = sample_starts[query_index]
+        sample_start = query_index - positions_in_sample[query_index]
         return (sample_start <= key_index) & (key_index <= query_index)
 
-    attention_mask = compiled_create_block_mask(
+    return compiled_create_block_mask(
         compute_attention_mask_entry,
         B=1,
         H=1,
         Q_LEN=length,
         KV_LEN=length,
-        device=offsets.device,
+        device=positions_in_sample.device,
     )
-    return positions_in_sample, attention_mask
 
 
 def build_block_denoising_attention_mask(visible_ranges: torch.Tensor) -> BlockMask:

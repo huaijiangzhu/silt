@@ -64,14 +64,17 @@ as the exponential of `val_loss`. Select checkpoints by overall NLL.
 ## CUDA graph replay
 
 Keep forward, backward, clipping and fused AdamW together in `TrainingStep`.
-For AR, `CUDAGraphTrainingStep` copies fresh inputs, targets, sample offsets
-and the scheduled learning rate into stable CUDA tensors before each update.
-Every training batch has exactly `tokens_per_batch` targets. Repeat the
-exclusive end offset to fill unused boundary slots. Those spans have length
-zero and contribute no tokens. Leave the loader and its source counts intact.
+Decorate `TrainingStep.__call__` with `@capture_cuda_graph`. Each AR step
+with replay enabled owns its graph, stream and buffers. Copy the input IDs,
+target IDs, positions within each sample and scheduled learning rate into
+those buffers before each update. Each array has one entry per target.
+Run the same update eagerly when replay is disabled.
 
 The first three updates warm up the capture stream using real batches.
-Capture the next update once and replay it on that batch and each later one.
+Wait for their inputs on the capture stream and their results on the
+training stream. Capture the next update once and replay it on that batch
+and each later one. Clone the loss after replay so metrics can keep previous
+values when the graph overwrites its output buffer.
 The graph uses the same parameter and optimizer storage through validation.
 Keep CPU sampling, logging, validation and checkpoint writes outside capture.
 After validation, restore training mode before the next update. Compare

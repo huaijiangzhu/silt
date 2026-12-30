@@ -90,6 +90,7 @@ class DocumentPackingTest(unittest.TestCase):
         self.assertEqual(batch.tokens_by_source, {"a": 3, "b": 2})
         self.assertEqual(batch.input_ids.tolist(), [1, 4, 5, 1, 6])
         self.assertEqual(batch.target_ids.tolist(), [4, 5, 2, 6, 2])
+        self.assertEqual(batch.positions_in_sample.tolist(), [0, 1, 2, 0, 1])
         self.assertEqual(batch.sample_offsets.tolist(), [0, 3, 5])
 
     def test_exhausted_source(self) -> None:
@@ -125,6 +126,7 @@ class DocumentPackingTest(unittest.TestCase):
         batch = build_next_token_batch({"a": reader.read_samples(8, split_to_fit=True)})
         self.assertEqual(batch.input_ids.tolist(), [1, 4, 1, 5, 6, 7, 8, 9])
         self.assertEqual(batch.target_ids.tolist(), [4, 2, 5, 6, 7, 8, 9, 2])
+        self.assertEqual(batch.positions_in_sample.tolist(), [0, 1, 0, 1, 2, 0, 1, 2])
         self.assertEqual(batch.sample_offsets.tolist(), [0, 2, 5, 8])
         self.assertEqual(batch.tokens_by_source, {"a": 8})
         self.assertNotIn(SpecialToken.BOS, batch.target_ids)
