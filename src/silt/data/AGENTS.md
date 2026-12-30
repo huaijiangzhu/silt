@@ -45,10 +45,12 @@ Iterate `loader` for training and `loader.validation_batches()` for each
 evaluation pass. Choose split-specific policies in `pipeline.py`. Keep
 sampling, packing and collation independent of the split.
 
-Give each source a fresh `SampleReader` per pass. Its cursor tracks the
-first unconsumed pair, including across tokenization batches. A zero token
-budget must never advance the reader. Worker count and prefetch depth must
-not change the samples, the order of draws or the model RNG.
+Each call to `iter(loader)` creates a `TrainingBatchIterator` at batch zero
+with a fresh `SampleReader` for each source. Each reader tracks the first
+unconsumed pair, including across tokenization batches. Check the entire
+allocation before advancing any reader. Skip sources with zero budget.
+Worker count and prefetch depth must preserve the samples, the order of
+draws and the model RNG.
 
 Each sample holds one conditioning token followed by its targets. At a cut,
 carry the last target into the next sample as input. Never insert BOS or EOS
@@ -91,19 +93,20 @@ draw and token offset per source at the last consumed batch, excluding prefetch.
 
 ## CPU prefetch
 
-`LoaderWorkers.prefetch` advances the batch iterator in a background thread
-when prefetching is enabled. One process pool serves all active sources and
-both splits. Each worker opens
-the pinned version once and reads the `text` column for a batch of row numbers.
+One process pool serves all active sources and both splits. Each worker opens
+the pinned version once and reads `text` for a batch of row numbers.
 Return separate token ID lists in draw order. Each source has its own bounded
 queue of futures. Only consumption submits another request, so a full buffer
 leaves workers available to other sources.
 
-A single background thread owns the readers and packs upcoming batches.
-Limit the number of outstanding batches to `prefetch_depth`. Pausing training
-for validation must release the packing thread once the queue fills.
-Stop the packing thread before shutting down the process pool. A depth of
-zero runs both stages on demand in the caller.
+With prefetch enabled, each active pass has its own `BatchProducer`.
+Only its thread advances the underlying iterator. Wait for space in the
+bounded queue before requesting the next batch so `prefetch_depth` also
+counts work in progress. Training can pause with its queue full while
+validation runs on its own thread. Deliver completed batches in order
+before propagating a producer error. Wake and join all producers before
+shutting down the shared process pool. A depth of zero runs both stages
+on demand in the caller.
 
 ## Validation
 

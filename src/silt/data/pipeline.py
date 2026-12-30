@@ -1,6 +1,7 @@
 """Choose sampling and packing policies for one pinned training run."""
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from numbers import Integral
 from pathlib import Path
 from types import TracebackType
@@ -16,6 +17,57 @@ from silt.data.splits import DocumentSplits, load_document_splits
 from silt.tokenizers import Tokenizer, load_tokenizer
 
 type SampleTokenBudget = Callable[[int], Mapping[str, int]]
+
+
+@dataclass
+class TrainingBatchIterator(Iterator[PackedBatch]):
+    """Own the next batch index and each source's document cursor for one pass."""
+
+    readers: Mapping[str, SampleReader]
+    sample_token_budget: SampleTokenBudget
+    tokens_per_batch: int
+    training_steps: int
+    batch_index: int = field(default=0, init=False)
+
+    def __next__(self) -> PackedBatch:
+        """Fill one allocation, keeping unfinished documents for the next batch."""
+        if self.batch_index >= self.training_steps:
+            raise StopIteration
+        token_budget_by_source = self._allocate_tokens_by_source()
+        samples_by_source = {
+            name: self.readers[name].read_samples(budget, split_to_fit=True)
+            for name, budget in token_budget_by_source.items()
+        }
+        batch = build_next_token_batch(samples_by_source)
+        self.batch_index += 1
+        return batch
+
+    def _allocate_tokens_by_source(self) -> dict[str, int]:
+        """Check the entire allocation before advancing any source reader."""
+        try:
+            budget = self.sample_token_budget(self.batch_index)
+        except StopIteration as error:
+            raise RuntimeError(
+                f"Token budget sampler stopped before batch {self.batch_index}"
+            ) from error
+        counts = {}
+        for name, count in budget.items():
+            if name not in self.readers:
+                raise ValueError(
+                    f"Unknown training source {name!r} in batch {self.batch_index}"
+                )
+            if not isinstance(count, Integral) or isinstance(count, bool) or count < 0:
+                raise ValueError(
+                    f"Expected a nonnegative integer token count for {name!r} in batch {self.batch_index}"
+                )
+            if count:
+                counts[name] = int(count)
+        total = sum(counts.values())
+        if total != self.tokens_per_batch:
+            raise ValueError(
+                f"Batch {self.batch_index} allocated {total} targets, expected {self.tokens_per_batch}"
+            )
+        return counts
 
 
 class DataLoader:
@@ -78,10 +130,8 @@ class DataLoader:
 
     def __iter__(self) -> Iterator[PackedBatch]:
         """Begin an independent training pass at batch zero."""
-        return self.workers.prefetch(self._training_batches())
-
-    def _training_batches(self) -> Iterator[PackedBatch]:
-        """Fill each source budget exactly, retaining any unfinished document."""
+        if self.sample_token_budget is None:
+            raise ValueError("Training requires a nonempty training split")
         config = self.config
         readers = {}
         for name, rows in self.splits.training.items():
@@ -94,41 +144,13 @@ class DataLoader:
                 documents, max_targets_per_sample=config.max_targets_per_sample
             )
 
-        for token_budget_by_source in self._training_budgets():
-            samples_by_source = {
-                name: readers[name].read_samples(budget, split_to_fit=True)
-                for name, budget in token_budget_by_source.items()
-            }
-            yield build_next_token_batch(samples_by_source)
-
-    def _training_budgets(self) -> Iterator[dict[str, int]]:
-        """Check each allocation before it can advance any source reader."""
-        if self.sample_token_budget is None:
-            raise ValueError("Training requires a nonempty training split")
-        for batch_index in range(self.config.training_steps):
-            budget = self.sample_token_budget(batch_index)
-            counts = {}
-            for name, count in budget.items():
-                if name not in self.splits.training:
-                    raise ValueError(
-                        f"Unknown training source {name!r} in batch {batch_index}"
-                    )
-                if (
-                    not isinstance(count, Integral)
-                    or isinstance(count, bool)
-                    or count < 0
-                ):
-                    raise ValueError(
-                        f"Expected a nonnegative integer token count for {name!r} in batch {batch_index}"
-                    )
-                if count:
-                    counts[name] = int(count)
-            total = sum(counts.values())
-            if total != self.config.tokens_per_batch:
-                raise ValueError(
-                    f"Batch {batch_index} allocated {total} targets, expected {self.config.tokens_per_batch}"
-                )
-            yield counts
+        training_batches = TrainingBatchIterator(
+            readers=readers,
+            sample_token_budget=self.sample_token_budget,
+            tokens_per_batch=config.tokens_per_batch,
+            training_steps=config.training_steps,
+        )
+        return self.workers.prefetch(training_batches)
 
     def validation_batches(self) -> Iterator[tuple[str, PackedBatch]]:
         """Run a fresh finite pass without advancing the training readers."""

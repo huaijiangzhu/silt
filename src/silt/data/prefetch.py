@@ -2,10 +2,11 @@
 
 from collections import deque
 from collections.abc import Generator, Iterable, Iterator
-from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
-from itertools import batched, islice, repeat
+from concurrent.futures import Future, ProcessPoolExecutor
+from itertools import batched, islice
 from math import ceil
 from multiprocessing import get_context
+from threading import Condition, Thread
 
 import lance
 
@@ -43,8 +44,78 @@ def _encode_rows(rows: tuple[int, ...]) -> list[list[int]]:
     return [_tokenizer.encode(text) for text in read_texts(_snapshot, rows).to_pylist()]
 
 
+class BatchProducer[T](Iterator[T]):
+    """Give one thread exclusive access to a batch iterator and queue its results."""
+
+    def __init__(self, batches: Iterator[T], *, depth: int) -> None:
+        """Start packing up to depth batches ahead of the consumer."""
+        if depth < 1:
+            raise ValueError("Batch prefetch depth must be positive")
+        self._ready: deque[T] = deque(maxlen=depth)
+        self._queue_changed = Condition()
+        self._finished = False
+        self._error: BaseException | None = None
+        self._thread = Thread(
+            target=self._produce, args=(batches,), name="silt-packing", daemon=True
+        )
+        self._thread.start()
+
+    def _produce(self, batches: Iterator[T]) -> None:
+        """Wait for space before advancing the readers, including during validation."""
+        try:
+            while True:
+                with self._queue_changed:
+                    while not self._finished and len(self._ready) == self._ready.maxlen:
+                        self._queue_changed.wait()
+                    if self._finished:
+                        return
+
+                # Only this thread can fill the free slot. Allow the consumer
+                # to take earlier batches while we wait for tokenization.
+                batch = next(batches)
+                with self._queue_changed:
+                    if self._finished:
+                        return
+                    self._ready.append(batch)
+                    self._queue_changed.notify()
+        except StopIteration:
+            pass
+        # Forward every failure across the thread boundary, including cancellation.
+        except BaseException as error:  # noqa: BLE001
+            with self._queue_changed:
+                if not self._finished:
+                    self._error = error
+        finally:
+            with self._queue_changed:
+                self._finished = True
+                self._queue_changed.notify_all()
+
+    def __next__(self) -> T:
+        """Deliver earlier batches before surfacing an error from the producer."""
+        with self._queue_changed:
+            while not self._ready and not self._finished:
+                self._queue_changed.wait()
+            if self._ready:
+                batch = self._ready.popleft()
+                self._queue_changed.notify()
+                return batch
+            if self._error is not None:
+                error, self._error = self._error, None
+                raise error
+            raise StopIteration
+
+    def close(self) -> None:
+        """Wake a full queue and let any in-flight read finish before pool shutdown."""
+        with self._queue_changed:
+            self._finished = True
+            self._ready.clear()
+            self._error = None
+            self._queue_changed.notify_all()
+        self._thread.join()
+
+
 class LoaderWorkers:
-    """Share tokenization workers across readers and serialize all packing cursors."""
+    """Share tokenization processes across independent training and validation passes."""
 
     def __init__(
         self,
@@ -62,7 +133,7 @@ class LoaderWorkers:
         self.documents_per_task = documents_per_task
         self.max_tasks_per_source = workers * depth
         self.tokenization_pool: ProcessPoolExecutor | None = None
-        self.packing_thread: ThreadPoolExecutor | None = None
+        self._producers: set[BatchProducer] = set()
         if depth == 0:
             return
         self.tokenization_pool = ProcessPoolExecutor(
@@ -70,9 +141,6 @@ class LoaderWorkers:
             mp_context=get_context("spawn"),
             initializer=_open_snapshot,
             initargs=(snapshot.uri, snapshot.version, tokenizer),
-        )
-        self.packing_thread = ThreadPoolExecutor(
-            max_workers=1, thread_name_prefix="silt-packing"
         )
 
     def encode_documents(
@@ -97,21 +165,26 @@ class LoaderWorkers:
             yield from documents
 
     def prefetch[T](self, batches: Iterator[T]) -> Iterator[T]:
-        """Keep at most depth upcoming batches queued, even during evaluation."""
-        thread = self.packing_thread
-        if thread is None:
+        """Give each active pass its own queue so a paused pass cannot block another."""
+        if self.depth == 0:
             yield from batches
             return
 
-        requests = (thread.submit(next, batches, None) for _ in repeat(None))
-        for batch in prefetch_in_order(requests, self.depth):
-            if batch is None:
-                return
-            yield batch
+        producer = BatchProducer(batches, depth=self.depth)
+        # A paused consumer can outlive the loader. Only the producer should
+        # keep the source readers alive until it exits.
+        del batches
+        self._producers.add(producer)
+        try:
+            yield from producer
+        finally:
+            producer.close()
+            self._producers.discard(producer)
 
     def close(self) -> None:
-        """Finish the active pack before releasing the workers it depends on."""
-        if self.packing_thread is not None:
-            self.packing_thread.shutdown(wait=True, cancel_futures=True)
+        """Stop even partially consumed passes before shutting down tokenization."""
+        for producer in tuple(self._producers):
+            producer.close()
+        self._producers.clear()
         if self.tokenization_pool is not None:
             self.tokenization_pool.shutdown(wait=True, cancel_futures=True)

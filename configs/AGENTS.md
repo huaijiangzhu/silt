@@ -47,9 +47,11 @@ splits. Workers receive row positions in the pinned Lance snapshot.
 `documents_per_tokenization_batch` limits each task to 256 documents by
 default. Cap each task at the number of rows in its source.
 
-`prefetch_depth` (2) bounds the number of upcoming model batches. Each active
-source can also queue up to `tokenization_workers * prefetch_depth` read
-and encode tasks, capped at the number of tasks needed to cover that source.
+`prefetch_depth` (2) bounds upcoming model batches per active iterator,
+including the batch being packed. Training and validation have independent
+queues. Each active source can also queue up to
+`tokenization_workers * prefetch_depth` read and encode tasks, capped at
+the number of tasks needed to cover that source.
 Set it to 0 to read and encode one document at a time and pack synchronously.
 `num_threads` controls PyTorch CPU operations in the training process.
 

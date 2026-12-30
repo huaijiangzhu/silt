@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import Mock, call, patch
 
 import torch
 
@@ -9,12 +9,44 @@ from silt.data import (
     TokenBudgetSampler,
     build_next_token_batch,
 )
+from silt.data.pipeline import TrainingBatchIterator
 from silt.tokenizers import SpecialToken, UnicodeBPE
 from tests import TINY_CONFIG_PATH, make_test_batch, make_test_loader
 
 
 class DataLoaderTest(unittest.TestCase):
     """Check collation, batch order and source selection."""
+
+    def test_training_iterator_owns_one_pass(self) -> None:
+        """Advance the budget and unfinished document once per successful next call."""
+        allocate = Mock(return_value={"a": 2})
+        batches = TrainingBatchIterator(
+            readers={"a": SampleReader([[1, 4, 5, 6, 2]], max_targets_per_sample=4)},
+            sample_token_budget=allocate,
+            tokens_per_batch=2,
+            training_steps=2,
+        )
+        allocate.assert_not_called()
+        self.assertIs(iter(batches), batches)
+        self.assertEqual(next(batches).target_ids.tolist(), [4, 5])
+        last = next(batches)
+        self.assertEqual(last.input_ids.tolist(), [5, 6])
+        self.assertEqual(last.target_ids.tolist(), [6, 2])
+        self.assertIsNone(next(batches, None))
+        self.assertIsNone(next(batches, None))
+        self.assertEqual(allocate.call_args_list, [call(0), call(1)])
+
+    def test_exhausted_sampler_cannot_end_training_early(self) -> None:
+        """Only reaching the configured step count signals normal exhaustion."""
+        batches = TrainingBatchIterator(
+            readers={"a": SampleReader([[1, 4, 2]], max_targets_per_sample=2)},
+            sample_token_budget=Mock(side_effect=[{"a": 1}]),
+            tokens_per_batch=1,
+            training_steps=2,
+        )
+        self.assertEqual(next(batches).target_ids.tolist(), [4])
+        with self.assertRaisesRegex(RuntimeError, "sampler stopped before batch 1"):
+            next(batches)
 
     def test_build_next_token_batch(self) -> None:
         """Pair tokens within each sample and count all targets from each source."""
