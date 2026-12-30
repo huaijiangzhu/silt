@@ -40,6 +40,8 @@
   ],
   "max_grad_norm": 1.0,
   "num_threads": 4,
+  "tokenization_workers": 2,
+  "documents_per_tokenization_batch": 4,
   "prefetch_depth": 2,
   "precision": "bf16",
   "tokens_per_batch": 128,

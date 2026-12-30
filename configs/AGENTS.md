@@ -54,10 +54,23 @@ preserves the allocation and only changes sample boundaries.
 At context length 256 each sample can have 256 targets for pure AR and 255
 for mixed diffusion, which includes BOS or a carry token in the first block.
 Use target tokens for warmup, evaluation intervals and the training budget.
-`prefetch_depth` sets the PyTorch DataLoader's `prefetch_factor` with one
-spawned worker per loader. Both presets use 2. Set it to 0 for synchronous
-loading in the training process. Only the validation worker persists across
-passes. `num_threads` controls PyTorch CPU operations in the training process.
+
+## Tokenization and CPU prefetch
+
+Both presets use `tokenization_workers: 6` across the whole training split.
+The loaders divide workers evenly among sources in snapshot order, giving
+one extra worker to each of the first sources until none remain. Sources
+without an assigned worker encode on demand in the training process.
+Validation reuses one separate worker across all sources.
+
+`documents_per_tokenization_batch` caps the number of complete texts sent
+to a worker in one task (256 in both presets). Training also caps each
+task at the number of rows in that source. `prefetch_depth` limits
+outstanding tasks per worker (2 by default). Set it to 0 to encode one
+document at a time synchronously for both splits. `num_threads` controls
+PyTorch CPU operations in the training process.
+
+## Schedule and objectives
 
 Both presets evaluate every 10 million targets and at the final update.
 Adjust `eval_interval_tokens` for shorter runs.

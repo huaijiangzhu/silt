@@ -93,8 +93,8 @@ class MaskingTest(unittest.TestCase):
         bos, eos = SpecialToken.BOS, SpecialToken.EOS
         batch = build_next_token_batch(
             {
-                "a": [torch.tensor([bos, 8, eos])],
-                "b": [torch.tensor([bos, 10, 11, 12, 13, eos])],
+                "a": [[bos, 8, eos]],
+                "b": [[bos, 10, 11, 12, 13, eos]],
             }
         )
         config = ModelConfig(

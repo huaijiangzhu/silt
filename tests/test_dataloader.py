@@ -8,7 +8,6 @@ from silt.data import (
     SampleReader,
     TokenBudgetSampler,
     build_next_token_batch,
-    tokenize_documents,
 )
 from silt.data.pipeline import TrainingData
 from silt.data.splits import DocumentSplits
@@ -22,14 +21,27 @@ class DataLoaderTest(unittest.TestCase):
     def test_build_next_token_batch(self) -> None:
         """Pair tokens within each sample and count all targets from each source."""
         samples = [
-            torch.tensor([SpecialToken.BOS, 4, 5, SpecialToken.EOS]),
-            torch.tensor([SpecialToken.BOS, 6, SpecialToken.EOS]),
+            [SpecialToken.BOS, 4, 5, SpecialToken.EOS],
+            [SpecialToken.BOS, 6, SpecialToken.EOS],
         ]
         batch = build_next_token_batch({"a": samples[:1], "b": samples[1:]})
         self.assertEqual(batch.tokens_by_source, {"a": 3, "b": 2})
         self.assertEqual(batch.input_ids.tolist(), [1, 4, 5, 1, 6])
         self.assertEqual(batch.target_ids.tolist(), [4, 5, 2, 6, 2])
         self.assertEqual(batch.sample_offsets.tolist(), [0, 3, 5])
+
+    def test_create_tensors_only_after_packing(self) -> None:
+        """The number of token tensors is independent of the document count."""
+        tokens = UnicodeBPE(["a"], [])
+        config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
+        config.prefetch_depth = 0
+        splits = DocumentSplits(training={"a": ["a"]}, validation={})
+        data = TrainingData(tokens, splits, 1, config)
+        with patch("torch.tensor", wraps=torch.tensor) as create:
+            batch = next(data.training_batches())
+        self.assertEqual(batch.num_targets, config.tokens_per_batch)
+        self.assertEqual(len(batch.sample_offsets), 1 + config.tokens_per_batch // 2)
+        self.assertEqual(create.call_count, 3)
 
     def test_only_advance_selected_source(self) -> None:
         """One target per batch can alternate between sources inside a document."""
@@ -76,7 +88,7 @@ class DataLoaderTest(unittest.TestCase):
 
     def test_exhausted_source(self) -> None:
         """An exact read must fail even if there are some targets left."""
-        reader = SampleReader([torch.arange(3)], max_targets_per_sample=2)
+        reader = SampleReader([[1, 4, 2]], max_targets_per_sample=2)
         with self.assertRaisesRegex(ValueError, "exhausted"):
             reader.read_samples(3, split_to_fit=True)
 
@@ -118,7 +130,7 @@ class DataLoaderTest(unittest.TestCase):
         tokenizer = UnicodeBPE(list("abcdef"), [])
         with patch.object(tokenizer, "encode", wraps=tokenizer.encode) as encode:
             reader = SampleReader(
-                tokenize_documents(["abc", "d", "ef"], tokenizer),
+                map(tokenizer.encode, ["abc", "d", "ef"]),
                 max_targets_per_sample=2,
             )
             encode.assert_not_called()
@@ -135,7 +147,7 @@ class DataLoaderTest(unittest.TestCase):
 
     def test_pack_across_documents_and_context_boundaries(self) -> None:
         """The last target of a cut becomes the next segment's first input."""
-        docs = [torch.tensor([1, 4, 2]), torch.tensor([1, 5, 6, 7, 8, 9, 2])]
+        docs = [[1, 4, 2], [1, 5, 6, 7, 8, 9, 2]]
         reader = SampleReader(docs, max_targets_per_sample=3)
         batch = build_next_token_batch({"a": reader.read_samples(8, split_to_fit=True)})
         self.assertEqual(batch.input_ids.tolist(), [1, 4, 1, 5, 6, 7, 8, 9])
@@ -147,7 +159,7 @@ class DataLoaderTest(unittest.TestCase):
 
     def test_split_to_fit(self) -> None:
         """Only split at a requested budget boundary when allowed. Keep every target."""
-        docs = [torch.arange(181), torch.arange(101)]
+        docs = [list(range(181)), list(range(101))]
         for split, expected in [(True, [[180, 76], [24]]), (False, [[180], [100]])]:
             reader = SampleReader(docs, max_targets_per_sample=256)
             first = reader.read_samples(256, split_to_fit=split)
@@ -155,5 +167,5 @@ class DataLoaderTest(unittest.TestCase):
             self.assertEqual(
                 [[len(s) - 1 for s in samples] for samples in (first, second)], expected
             )
-            targets = torch.cat([sample[1:] for sample in first + second])
-            torch.testing.assert_close(targets, torch.cat([doc[1:] for doc in docs]))
+            targets = [token for sample in first + second for token in sample[1:]]
+            self.assertEqual(targets, [token for doc in docs for token in doc[1:]])

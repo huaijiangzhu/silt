@@ -68,8 +68,19 @@ class ConfigTest(unittest.TestCase):
             )
             self.assertEqual(config.training_steps, steps)
 
+    def test_tokenization_settings(self) -> None:
+        """Both the worker budget and documents per task are positive integers."""
+        preset = json.loads(TINY_CONFIG_PATH.read_text())
+        for key in ("tokenization_workers", "documents_per_tokenization_batch"):
+            for invalid in (-1, 0, True, 1.5, "2"):
+                with (
+                    self.subTest(key=key, invalid=invalid),
+                    self.assertRaises(ValidationError),
+                ):
+                    TrainingConfig.model_validate({**preset, key: invalid})
+
     def test_prefetch_depth(self) -> None:
-        """Allow synchronous loading or an integer number of batches ahead."""
+        """Allow synchronous loading or an integer number of tasks ahead."""
         preset = json.loads(TINY_CONFIG_PATH.read_text())
         for depth in (0, 1, 2):
             TrainingConfig.model_validate({**preset, "prefetch_depth": depth})

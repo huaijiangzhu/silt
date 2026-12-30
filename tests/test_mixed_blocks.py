@@ -10,7 +10,7 @@ from torch.nn.attention.flex_attention import create_mask
 
 from benchmarks.attention import batched_causal_logits
 from silt.config import MaskedBlockDenoisingConfig, ModelConfig, TrainingConfig
-from silt.data import SampleReader, tokenize_documents
+from silt.data import SampleReader
 from silt.models import LanguageModel
 from silt.objectives import MaskedBlockDenoising
 from silt.objectives.attention_masks import build_block_denoising_attention_mask
@@ -120,7 +120,7 @@ class MixedBlocksTest(unittest.TestCase):
         tokenizer = UnicodeBPE(list("abc"), [])
         text = "abc" * 10
         reader = SampleReader(
-            tokenize_documents([text], tokenizer),
+            [tokenizer.encode(text)],
             max_targets_per_sample=settings.context_length - 1,
         )
         samples = reader.read_samples(31, split_to_fit=True)
@@ -138,7 +138,7 @@ class MixedBlocksTest(unittest.TestCase):
             first_targets = blocks.target_to_input_index[batch.sample_offsets[:-1]]
             torch.testing.assert_close(
                 blocks.input_ids[first_targets - 1],
-                torch.stack([s[0] for s in samples]),
+                torch.tensor([s[0] for s in samples]),
             )
             self.assertTrue(
                 (blocks.input_ids[blocks.target_to_input_index] == MASK_ID).all()

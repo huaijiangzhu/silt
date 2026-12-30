@@ -34,6 +34,8 @@ def train_test_tokenizer(path: Path) -> str:
     return str(out)
 
 
-def make_test_batch(samples: list[torch.Tensor]) -> PackedBatch:
+def make_test_batch(samples: list[torch.Tensor] | list[list[int]]) -> PackedBatch:
     """Build a next-token batch for synthetic samples from a single source."""
-    return build_next_token_batch({"test": samples})
+    return build_next_token_batch(
+        {"test": [s.tolist() if isinstance(s, torch.Tensor) else s for s in samples]}
+    )

@@ -102,6 +102,7 @@ def train(args: argparse.Namespace) -> None:
         ],
         lr=config.learning_rate,
         betas=config.betas,
+        fused=True,
     )
     best = float("inf")
     tokens_seen = 0

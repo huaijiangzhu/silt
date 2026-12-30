@@ -32,7 +32,7 @@ class PackedBatch:
 
 
 def build_next_token_batch(
-    samples_by_source: Mapping[str, Sequence[torch.Tensor]],
+    samples_by_source: Mapping[str, Sequence[Sequence[int]]],
 ) -> PackedBatch:
     """Pair each input token with the next token in the same sample.
 
@@ -44,19 +44,17 @@ def build_next_token_batch(
     offsets = [0]
     tokens_by_source = {}
     for source, samples in samples_by_source.items():
-        count = 0
+        start = len(targets)
         for sample in samples:
-            inputs.append(sample[:-1])
-            targets.append(sample[1:])
-            num_targets = len(sample) - 1
-            offsets.append(offsets[-1] + num_targets)
-            count += num_targets
-        if count:
-            tokens_by_source[source] = count
+            inputs.extend(sample[:-1])
+            targets.extend(sample[1:])
+            offsets.append(len(targets))
+        if len(targets) > start:
+            tokens_by_source[source] = len(targets) - start
 
     return PackedBatch(
-        input_ids=torch.cat(inputs),
-        target_ids=torch.cat(targets),
+        input_ids=torch.tensor(inputs, dtype=torch.long),
+        target_ids=torch.tensor(targets, dtype=torch.long),
         sample_offsets=torch.tensor(offsets, dtype=torch.long),
         tokens_by_source=tokens_by_source,
     )

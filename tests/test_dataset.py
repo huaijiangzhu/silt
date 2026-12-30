@@ -7,10 +7,9 @@ from unittest.mock import call, patch
 
 import lance
 import pyarrow as pa
-import torch
 
 from silt.config import RandomSplitConfig
-from silt.data import SampleReader, tokenize_documents
+from silt.data import SampleReader, TokenizedDocuments
 from silt.data.documents import load_documents
 from silt.data.splits import split_documents
 from silt.tokenizers import SpecialToken, UnicodeBPE
@@ -25,18 +24,17 @@ class DocumentPackingTest(unittest.TestCase):
         tokenizer = UnicodeBPE(list("abcd"), [])
         with patch.object(tokenizer, "encode", wraps=tokenizer.encode) as encode:
             texts = ["abcd", "a", "abcd"]
-            documents = tokenize_documents((texts[i] for i in [0, 0, 2]), tokenizer)
+            dataset = TokenizedDocuments(tokenizer)
+            documents = (dataset[texts[i]] for i in [0, 0, 2])
             encode.assert_not_called()
             first = next(documents)
             encode.assert_called_once_with("abcd")
             first[1] = SpecialToken.PAD
             second, third = documents
-            torch.testing.assert_close(second, third)
+            self.assertEqual(second, third)
             self.assertEqual(encode.call_args_list, [call("abcd")] * 3)
-        self.assertEqual(second.tolist(), tokenizer.encode("abcd"))
-        reader = SampleReader(
-            tokenize_documents(texts, tokenizer), max_targets_per_sample=2
-        )
+        self.assertEqual(second, tokenizer.encode("abcd"))
+        reader = SampleReader(map(tokenizer.encode, texts), max_targets_per_sample=2)
         samples = reader.read_samples(12, split_to_fit=True)
         self.assertEqual([len(s) - 1 for s in samples], [2, 2, 1, 2, 2, 2, 1])
         with self.assertRaises(ValueError):
@@ -75,7 +73,7 @@ class DocumentPackingTest(unittest.TestCase):
         for split in (train, val):
             starts = Counter()
             reader = SampleReader(
-                tokenize_documents(split, tokenizer), max_targets_per_sample=2
+                map(tokenizer.encode, split), max_targets_per_sample=2
             )
             while samples := reader.read_samples(3, split_to_fit=False):
                 batch = make_test_batch(samples)

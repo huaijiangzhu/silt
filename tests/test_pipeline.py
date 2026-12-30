@@ -291,8 +291,8 @@ class TrainingDataTest(unittest.TestCase):
         )
         expanded = TrainingData(tokenizer, extra, 1, changed.config)
         for name in rows:
-            _, before = changed.training_dataset.sources[name]
-            _, after = expanded.training_dataset.sources[name]
+            before = changed.document_samplers[name]
+            after = expanded.document_samplers[name]
             self.assertEqual(list(islice(before, 100)), list(islice(after, 100)))
 
     def test_validation_packs_whole_samples_per_source(self) -> None:
@@ -351,6 +351,43 @@ class TrainingDataTest(unittest.TestCase):
             [t for text in texts[1:] for t in tokenizer.encode(text)[1:]],
         )
 
+    def test_parallel_tokenization_preserves_document_order(self) -> None:
+        """Interleave differently sized draws across worker tasks and context cuts."""
+        config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
+        config.model.context_length = 7
+        config.tokens_per_batch = 23
+        config.max_training_tokens = 40 * config.tokens_per_batch
+        config.tokenization_workers = 2
+        config.documents_per_tokenization_batch = 3
+        texts = ["xy" * 89, "abc", "😀", "abc", "xyz", "x" * 13, "a", "中文", "bc"]
+        tokenizer = UnicodeBPE(list("abcxyz"), [])
+        splits = DocumentSplits(training={"text": texts}, validation={})
+        parallel = TrainingData(tokenizer, splits, 1, config)
+        sync = config.model_copy(update={"prefetch_depth": 0})
+        expected = list(TrainingData(tokenizer, splits, 1, sync).training_batches())
+        self.assertEqual(len(expected), 40)
+        before = torch.get_rng_state()
+        for batch, reference in zip(parallel.training_batches(), expected, strict=True):
+            torch.testing.assert_close(asdict(batch), asdict(reference), rtol=0, atol=0)
+        torch.testing.assert_close(torch.get_rng_state(), before)
+
+    def test_more_sources_than_workers(self) -> None:
+        """Synchronous sources still receive exactly their share of the batch."""
+        config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
+        config.tokenization_workers = 1
+        tokenizer = UnicodeBPE(list("abc"), [])
+        splits = DocumentSplits(
+            training={"a": ["a" * 100], "b": ["b", "bb"], "c": ["cc"]}, validation={}
+        )
+        data = TrainingData(tokenizer, splits, 1, config)
+        sync = config.model_copy(update={"prefetch_depth": 0})
+        reference = TrainingData(tokenizer, splits, 1, sync)
+        for actual, expected in zip(
+            data.training_batches(), reference.training_batches(), strict=True
+        ):
+            self.assertEqual(set(actual.tokens_by_source), set(splits.training))
+            torch.testing.assert_close(asdict(actual), asdict(expected), rtol=0, atol=0)
+
     def test_prefetched_clean_batches(self) -> None:
         """Prefetch always returns clean pairs, independent of the objective and its seed."""
         settings = TrainingConfig.model_validate_json(
@@ -404,7 +441,9 @@ class TrainingDataTest(unittest.TestCase):
             )
 
         self.assertIsInstance(data.validation_loader, DataLoader)
-        self.assertIsNone(data.validation_loader.batch_size)
+        self.assertEqual(
+            data.validation_loader.batch_size, config.documents_per_tokenization_batch
+        )
         self.assertEqual(data.validation_loader.num_workers, 1)
         self.assertEqual(data.validation_loader.prefetch_factor, 2)
         self.assertEqual(reference.validation_loader.num_workers, 0)
@@ -413,9 +452,18 @@ class TrainingDataTest(unittest.TestCase):
         rng_state = torch.get_rng_state()
         with patch("silt.data.pipeline.DataLoader", wraps=DataLoader) as loader:
             actual = list(data.training_batches())
-            self.assertEqual(loader.call_args.kwargs["num_workers"], 1)
-            self.assertEqual(loader.call_args.kwargs["prefetch_factor"], 2)
-            self.assertIsNone(loader.call_args.kwargs["batch_size"])
+            self.assertEqual(
+                sum(c.kwargs["num_workers"] for c in loader.call_args_list),
+                config.tokenization_workers,
+            )
+            for call, texts in zip(
+                loader.call_args_list, data.splits.training.values(), strict=True
+            ):
+                self.assertEqual(call.kwargs["prefetch_factor"], 2)
+                self.assertEqual(
+                    call.kwargs["batch_size"],
+                    min(len(texts), config.documents_per_tokenization_batch),
+                )
         self.assertEqual(len(actual), 4)
         for batch, expected in zip(actual, reference.training_batches(), strict=True):
             self.assertIsInstance(batch, PackedBatch)

@@ -30,22 +30,28 @@ A lone distinct candidate stays in training if published validation exists.
 Reject empty training or validation sets. Test rows never reach evaluation.
 
 Only `silt-train-tokenizer` fits Unicode BPE, using the resulting training texts.
-`tokenize_documents` encodes complete documents lazily, including BOS and
+`TokenizedDocuments` encodes complete documents lazily, including BOS and
 EOS. A repeated draw encodes the document again.
 
 ## Shared loading pipeline
 
-Choose the split-specific policies in `pipeline.py`. Keep sampling, packing,
-and collation independent of the split. `PackedDataset` is the only
-PyTorch dataset. Pair each source's rows with a restartable index sampler.
-Inside `__iter__`, map indices to text, tokenize lazily and create a fresh
-`SampleReader` per source. Each reader retains the unfinished document
-between requests. A zero budget must never advance the reader.
+Choose split-specific policies in `pipeline.py`. Keep sampling, packing
+and collation independent of the split. The main process draws row indices
+and passes the corresponding strings as keys to `TokenizedDocuments`.
+Workers hold the tokenizer and receive only the selected texts. Keep
+DataLoader results in submission order and use `collate_fn=list` to retain
+variable-length ID lists.
+
+Give each source a fresh `SampleReader` per pass. Its cursor tracks the
+first unconsumed pair, including across tokenization batches. A zero token
+budget must never advance the reader. Worker count and prefetch depth must
+not change the samples, the order of draws or the model RNG.
 
 Each sample holds one conditioning token followed by its targets. At a cut,
 carry the last target into the next sample as input. Never insert BOS or EOS
 at a cut. `build_next_token_batch` shifts the samples from all selected
-sources independently, then concatenates the inputs and labels once.
+sources independently, then creates the input, target and offset tensors
+once per model batch.
 `PackedBatch` contains those flat token arrays, per-source target counts
 and `sample_offsets` including the exclusive end. Leave positions within
 samples and attention rules to the [training objectives](../objectives/AGENTS.md).
@@ -77,19 +83,22 @@ draw and token offset per source at the last consumed batch, excluding prefetch.
 
 ## CPU prefetch
 
-Use `DataLoader(batch_size=None)` because each item is a complete batch.
-Use one PyTorch worker per loader when prefetching. Additional workers would
-duplicate the ordered stream without explicit sharding. Cache the static
-selection probabilities in the training dataset. Keep loader seeds independent
-of the model RNG. Prefetch clean CPU batches for both training and validation.
+Divide the training worker budget across sources. Each source has an
+independent loader so slow consumption of one source cannot accumulate an
+unbounded backlog of tokenized documents. Iterate the sampler only in the
+parent, and keep the static duplicate retention probabilities there.
 
-Training produces exactly `training_steps` batches so prefetching cannot
-advance past the final update. Count only consumed targets toward the budget.
+Limit each training task to the smaller of the source's row count and
+`documents_per_tokenization_batch`. This keeps tiny sources from repeating
+many times inside one task. A model update consumes `tokens_per_batch`
+targets across sources. Stop after `training_steps` updates and count only
+consumed targets. Discard any prefetched remainder.
 
 ## Validation
 
-Use `range(len(texts))` per source. Read every source to completion in the
-supplied order. Keep each batch within a single source for metrics. Reuse
+Read validation texts in source order through one shared loader. Bound each
+reader by that source's row count, even when one tokenization task spans
+sources. Keep each model batch within a single source for metrics. Reuse
 the validation worker between evaluations and finish one pass before the next.
 
 With `split_to_fit=False`, defer a whole sample if it would overflow a
@@ -100,8 +109,6 @@ Include every target, including EOS, in the NLL.
 
 ## Training batches
 
-Both readers yield only `PackedBatch`. Use the supplied limit on targets
-per sample. Keep all objective-specific transformations in the training
-process. The worker only needs the source readers, budget sampler and step
-count for a training pass. Changing the noise seed must leave every field
-of the clean batch unchanged.
+The training process owns the source readers, budget sampler and step
+count. Pass clean `PackedBatch` values to the objective. Changing the noise
+seed must leave every field of the clean batch unchanged.

@@ -51,7 +51,9 @@ def run_step(
 def check_parity(model: LanguageModel, samples: list[torch.Tensor]) -> dict[str, float]:
     """Check valid logits and every parameter gradient with dropout disabled."""
     device = next(model.parameters()).device
-    batch = build_next_token_batch({"synthetic": samples}).to(str(device))
+    batch = build_next_token_batch({"synthetic": [s.tolist() for s in samples]}).to(
+        str(device)
+    )
     padded = pad_sequence(samples, batch_first=True).to(device)
     targets = padded[:, 1:]
     objective = NextTokenPrediction(model).eval()
@@ -88,7 +90,9 @@ def benchmark(iterations: int) -> None:
     lengths = torch.randint(16, 33, (84,)).tolist()
     samples = [torch.randint(1, vocab_size, (n + 1,)) for n in lengths]
     print(json.dumps(check_parity(model, samples)))
-    packed = build_next_token_batch({"synthetic": samples}).to("cuda")
+    packed = build_next_token_batch({"synthetic": [s.tolist() for s in samples]}).to(
+        "cuda"
+    )
     padded = pad_sequence(samples, batch_first=True).cuda()
     objective = NextTokenPrediction(model).eval()
     for name, batch in [("padded", padded), ("packed", packed)]:

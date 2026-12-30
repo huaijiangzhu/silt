@@ -167,6 +167,8 @@ class TrainingConfig(BaseModel):
     eval_interval_tokens: PositiveInt
     max_grad_norm: PositiveFloat
     num_threads: PositiveInt
+    tokenization_workers: int = Field(gt=0, strict=True)
+    documents_per_tokenization_batch: int = Field(gt=0, strict=True)
     prefetch_depth: int = Field(ge=0, strict=True)
     document_selection: DocumentSelectionConfig
     token_mixture: dict[str, Annotated[float, Field(strict=True, gt=0)]] = Field(
