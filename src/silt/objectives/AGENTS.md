@@ -9,7 +9,7 @@ validation regardless of the training objective.
 Build one FlexAttention `BlockMask` per batch on the training device.
 Pass `position_ids` and `attention_mask` explicitly to the model.
 
-For next-token prediction, `build_causal_attention` derives each token's
+`build_next_token_positions_and_attention_mask` derives each token's
 sample start from `PackedBatch.sample_offsets`. Subtract that start from
 the token index for RoPE. Allow keys from the start through the query.
 Pass the known token count to `repeat_interleave` to avoid synchronizing
@@ -41,7 +41,7 @@ carry token. Keep those copies separate so A′ cannot read clean answers
 through BOS. RoPE positions coincide for clean and noisy copies.
 
 `pack_mixed_blocks` prepares the positions and two visible ranges per
-query in the CPU worker. `build_denoising_attention_mask` uses those ranges
-to allow the clean prefix and the current block. Check the visibility rules
+query in the CPU worker. `build_block_denoising_attention_mask` uses those
+ranges to allow the clean prefix and the current block. Check the visibility rules
 on CPU and compare packed logits and gradients against individual clean
 prefixes on CUDA in `tests/test_mixed_blocks.py`.

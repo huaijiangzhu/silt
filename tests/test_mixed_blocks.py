@@ -13,7 +13,7 @@ from silt.config import ModelConfig, TrainingConfig
 from silt.data import SampleReader, tokenize_documents
 from silt.models import LanguageModel
 from silt.objectives import MaskedBlockDenoising
-from silt.objectives.attention_masks import build_denoising_attention_mask
+from silt.objectives.attention_masks import build_block_denoising_attention_mask
 from silt.objectives.block_attention import (
     MASK_ID,
     pack_mixed_blocks,
@@ -78,7 +78,7 @@ class MixedBlocksTest(unittest.TestCase):
         with patch(
             "silt.objectives.attention_masks.compiled_create_block_mask", create_mask
         ):
-            allowed = build_denoising_attention_mask(blocks.visible_ranges)[0, 0]
+            allowed = build_block_denoising_attention_mask(blocks.visible_ranges)[0, 0]
         # Clean A and noisy A′ each have their own BOS.
         # B′ sees clean A but never A′. A′ cannot see its own answer.
         visible = (

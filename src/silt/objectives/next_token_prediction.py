@@ -6,7 +6,9 @@ from torch.nn import functional as F
 
 from silt.data import PackedBatch
 from silt.models import LanguageModel
-from silt.objectives.attention_masks import build_causal_attention
+from silt.objectives.attention_masks import (
+    build_next_token_positions_and_attention_mask,
+)
 
 
 class NextTokenPrediction(nn.Module):
@@ -19,7 +21,9 @@ class NextTokenPrediction(nn.Module):
 
     def prediction_logits(self, batch: PackedBatch) -> torch.Tensor:
         """Score every input position with a fresh causal prefix per sample."""
-        position_ids, attention_mask = build_causal_attention(batch)
+        position_ids, attention_mask = build_next_token_positions_and_attention_mask(
+            batch
+        )
         return self.model(
             batch.input_ids, position_ids=position_ids, attention_mask=attention_mask
         )

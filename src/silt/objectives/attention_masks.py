@@ -1,4 +1,8 @@
-"""Turn the training objective's visibility rules into FlexAttention masks."""
+"""Build FlexAttention masks for packed training and validation.
+
+FlexAttention passes integer indices into the packed stream to each predicate.
+Returning True lets the query attend to the key. All heads share the same mask.
+"""
 
 import torch
 from torch.nn.attention.flex_attention import BlockMask, create_block_mask
@@ -10,7 +14,9 @@ compiled_create_block_mask = torch.compile(
 )
 
 
-def build_causal_attention(batch: PackedBatch) -> tuple[torch.Tensor, BlockMask]:
+def build_next_token_positions_and_attention_mask(
+    batch: PackedBatch,
+) -> tuple[torch.Tensor, BlockMask]:
     """Restart positions at each sample and restrict each query to its own prefix."""
     length = batch.input_ids.numel()
     offsets = batch.sample_offsets
@@ -18,35 +24,50 @@ def build_causal_attention(batch: PackedBatch) -> tuple[torch.Tensor, BlockMask]
     sample_starts = offsets[:-1].repeat_interleave(offsets.diff(), output_size=length)
     position_ids = torch.arange(length, device=offsets.device) - sample_starts
 
-    def causal(
-        batch_index: torch.Tensor,
-        head: torch.Tensor,
-        query: torch.Tensor,
-        key: torch.Tensor,
+    def allows_attention_to_sample_prefix(
+        _batch_index: torch.Tensor,
+        _head_index: torch.Tensor,
+        query_index: torch.Tensor,
+        key_index: torch.Tensor,
     ) -> torch.Tensor:
-        return (sample_starts[query] <= key) & (key <= query)
+        sample_start = sample_starts[query_index]
+        return (sample_start <= key_index) & (key_index <= query_index)
 
-    mask = compiled_create_block_mask(
-        causal, B=1, H=1, Q_LEN=length, KV_LEN=length, device=offsets.device
+    attention_mask = compiled_create_block_mask(
+        allows_attention_to_sample_prefix,
+        B=1,
+        H=1,
+        Q_LEN=length,
+        KV_LEN=length,
+        device=offsets.device,
     )
-    return position_ids, mask
+    return position_ids, attention_mask
 
 
-def build_denoising_attention_mask(visible_ranges: torch.Tensor) -> BlockMask:
+def build_block_denoising_attention_mask(visible_ranges: torch.Tensor) -> BlockMask:
     """Allow the clean prefix and the query block, including all visible peers."""
     prefix_start, prefix_end, block_start, block_end = visible_ranges.unbind()
 
-    def visible(
-        batch_index: torch.Tensor,
-        head: torch.Tensor,
-        query: torch.Tensor,
-        key: torch.Tensor,
+    def allows_attention_to_prefix_or_current_block(
+        _batch_index: torch.Tensor,
+        _head_index: torch.Tensor,
+        query_index: torch.Tensor,
+        key_index: torch.Tensor,
     ) -> torch.Tensor:
-        in_prefix = (prefix_start[query] <= key) & (key < prefix_end[query])
-        in_block = (block_start[query] <= key) & (key < block_end[query])
-        return in_prefix | in_block
+        in_clean_prefix = (prefix_start[query_index] <= key_index) & (
+            key_index < prefix_end[query_index]
+        )
+        in_current_block = (block_start[query_index] <= key_index) & (
+            key_index < block_end[query_index]
+        )
+        return in_clean_prefix | in_current_block
 
     length = visible_ranges.size(1)
     return compiled_create_block_mask(
-        visible, B=1, H=1, Q_LEN=length, KV_LEN=length, device=visible_ranges.device
+        allows_attention_to_prefix_or_current_block,
+        B=1,
+        H=1,
+        Q_LEN=length,
+        KV_LEN=length,
+        device=visible_ranges.device,
     )

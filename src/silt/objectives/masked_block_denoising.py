@@ -5,7 +5,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from silt.models import LanguageModel
-from silt.objectives.attention_masks import build_denoising_attention_mask
+from silt.objectives.attention_masks import build_block_denoising_attention_mask
 from silt.objectives.block_attention import MASK_ID
 from silt.objectives.masking import DenoisingBatch
 from silt.tokenizers import SpecialToken
@@ -37,7 +37,7 @@ class MaskedBlockDenoising(nn.Module):
         hidden_states = self.model.transformer(
             inputs,
             position_ids=batch.position_ids,
-            attention_mask=build_denoising_attention_mask(batch.visible_ranges),
+            attention_mask=build_block_denoising_attention_mask(batch.visible_ranges),
         )
         predictions = hidden_states.index_select(0, batch.prediction_slots)
         return self.model.lm_head(predictions)

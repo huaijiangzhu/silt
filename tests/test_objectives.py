@@ -22,7 +22,9 @@ from silt.config import ModelConfig, TrainingConfig
 from silt.generate import sample
 from silt.models import LanguageModel
 from silt.objectives import MaskedBlockDenoising, NextTokenPrediction
-from silt.objectives.attention_masks import build_causal_attention
+from silt.objectives.attention_masks import (
+    build_next_token_positions_and_attention_mask,
+)
 from silt.objectives.masking import build_denoising_batch
 from silt.tokenizers import UnicodeBPE
 from silt.train import train
@@ -53,7 +55,7 @@ class ObjectivesTest(unittest.TestCase):
         with patch(
             "silt.objectives.attention_masks.compiled_create_block_mask", create_mask
         ):
-            positions, allowed = build_causal_attention(batch)
+            positions, allowed = build_next_token_positions_and_attention_mask(batch)
         self.assertEqual(positions.tolist(), [0, 1, 0, 1, 2, 0])
         expected = torch.block_diag(
             *(torch.ones(n, n, dtype=torch.bool).tril() for n in (2, 3, 1))
