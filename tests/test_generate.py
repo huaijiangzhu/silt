@@ -4,10 +4,11 @@ from tempfile import TemporaryDirectory
 
 import torch
 
+from benchmarks.attention import batched_causal_logits
 from silt.checkpoint import CheckpointManager
 from silt.config import ModelConfig, TrainingConfig
 from silt.generate import sample
-from silt.inference.autoregressive import generate_tokens
+from silt.inference.autoregressive import generate_tokens, next_token_logits
 from silt.models import LanguageModel
 from silt.tokenizers import UnicodeBPE
 from tests import TINY_CONFIG_PATH
@@ -45,7 +46,8 @@ class GenerationTest(unittest.TestCase):
             for length in range(1, 5):
                 inputs = prefixes[:size, :length]
                 torch.testing.assert_close(
-                    model.next_token_logits(inputs), model(inputs)[:, -1]
+                    next_token_logits(model, inputs),
+                    batched_causal_logits(model, inputs)[:, -1],
                 )
 
     def test_no_split_utf8(self) -> None:

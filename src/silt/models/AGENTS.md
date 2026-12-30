@@ -12,18 +12,19 @@ LayerNorm checkpoints.
 
 ## Inputs and attention
 
-`model(input_ids, packing=batch.packing)` scores clean packed tokens.
-`model(input_ids)` takes a two-dimensional batch of equal-length prefixes.
-Generation calls `model.next_token_logits(input_ids)` to project only the last
-position of each prefix. The Transformer consumes embeddings shaped
-`[B, S, D]` or `[T, D]` and returns hidden states of the same shape.
+Call `model(input_ids, position_ids=..., attention_mask=...)` for all token
+logits. The Transformer accepts embedded tokens with the same two keyword
+arguments. It looks up rotations once and reuses the caller's mask at every
+layer. Keep sample boundaries and visibility rules outside the model.
 
-Build one attention mask per Transformer forward and share it across heads
-and layers. Batched generation uses SDPA with a causal mask. For packed
-training and validation, accept any `AttentionLayout` providing position
-IDs and an `allows_attention` predicate. Use it to build a FlexAttention
-`BlockMask` on CUDA. Keep attention probability dropout at zero for parity
-with SDPA. Embedding, projection and MLP dropout remain configurable.
+Packed training and validation use `[T, D]` embeddings with a FlexAttention
+`BlockMask` on CUDA. [Objectives](../objectives/AGENTS.md) supply the mask
+and positions. Generation uses `[B, S, D]` embeddings with an SDPA boolean
+mask. `inference/autoregressive.py` builds causal visibility and projects
+only the final position of each prefix.
+
+Keep attention probability dropout at zero for parity with SDPA. Embedding,
+projection and MLP dropout remain configurable.
 
 ## Rotary position embeddings
 

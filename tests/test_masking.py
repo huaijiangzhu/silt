@@ -26,9 +26,7 @@ class MaskingTest(unittest.TestCase):
         rng = torch.Generator().manual_seed(71)
         expected = torch.Generator().manual_seed(71)
         for _ in range(20):
-            mask, weights = sample_timestep_mask(
-                batch.packing.sample_offsets.diff(), rng
-            )
+            mask, weights = sample_timestep_mask(batch.sample_offsets.diff(), rng)
             t = 1 - torch.rand(2, generator=expected)
             times = torch.cat([t[:1], t[1:].expand(7)])
             torch.testing.assert_close(mask, torch.rand(8, generator=expected) < times)

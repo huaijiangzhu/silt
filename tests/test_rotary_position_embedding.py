@@ -4,6 +4,7 @@ import unittest
 import torch
 
 from silt.config import ModelConfig
+from silt.inference.autoregressive import next_token_logits
 from silt.models import FullAttention, LanguageModel
 from silt.models.rotary_position_embedding import (
     RotaryPositionEmbedding,
@@ -64,7 +65,7 @@ class RotaryPositionEmbeddingTest(unittest.TestCase):
         rotary_position_embedding.register_forward_hook(
             lambda module, args, result: calls.append(result)
         )
-        model(torch.tensor([[1, 4, 5]]))
+        next_token_logits(model, torch.tensor([[1, 4, 5]]))
         self.assertEqual(len(calls), 1)
 
         # Check the configured angles through the public operation.
@@ -74,7 +75,7 @@ class RotaryPositionEmbeddingTest(unittest.TestCase):
         expected = torch.tensor([math.sin(1), math.sin(0.1)])
         torch.testing.assert_close(rotated[0, 1, 0, 1::2], expected)
         with self.assertRaisesRegex(ValueError, "context_length"):
-            model(torch.ones(1, 9, dtype=torch.long))
+            next_token_logits(model, torch.ones(1, 9, dtype=torch.long))
 
     def test_packed_positions(self) -> None:
         """Restart angles for each sample and preserve the projection dtype."""

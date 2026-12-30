@@ -14,12 +14,15 @@ import lance
 import pyarrow as pa
 import torch
 from safetensors import safe_open
+from torch.nn.attention.flex_attention import create_mask
 
+from benchmarks.attention import batched_causal_logits
 from silt.checkpoint import CheckpointManager
 from silt.config import ModelConfig, TrainingConfig
 from silt.generate import sample
 from silt.models import LanguageModel
 from silt.objectives import MaskedBlockDenoising, NextTokenPrediction
+from silt.objectives.attention_masks import build_causal_attention
 from silt.objectives.masking import build_denoising_batch
 from silt.tokenizers import UnicodeBPE
 from silt.train import train
@@ -41,6 +44,22 @@ def make_model() -> LanguageModel:
 class ObjectivesTest(unittest.TestCase):
     """Check that training-only parameters stay out of validation and generation."""
 
+    def test_packed_causality(self) -> None:
+        """Restart RoPE and causal visibility at each boundary, including singletons."""
+        batch = make_test_batch(
+            [torch.tensor([1, 4, 2]), torch.tensor([1, 5, 6, 2]), torch.tensor([1, 2])]
+        )
+        # Materialize the actual FlexAttention predicate as a dense CPU mask.
+        with patch(
+            "silt.objectives.attention_masks.compiled_create_block_mask", create_mask
+        ):
+            positions, allowed = build_causal_attention(batch)
+        self.assertEqual(positions.tolist(), [0, 1, 0, 1, 2, 0])
+        expected = torch.block_diag(
+            *(torch.ones(n, n, dtype=torch.bool).tril() for n in (2, 3, 1))
+        )
+        torch.testing.assert_close(allowed[0, 0], expected)
+
     @requires_cuda
     def test_causal_validation_nll(self) -> None:
         """Match per-sample AR scores and reject leakage from later tokens within a block."""
@@ -48,14 +67,17 @@ class ObjectivesTest(unittest.TestCase):
         samples = [torch.tensor([1, 260, 261, 262, 263, 2]), torch.tensor([1, 261, 2])]
         batch = make_test_batch(samples).to("cuda")
         with torch.no_grad(), torch.autocast("cuda", dtype=torch.bfloat16):
-            actual = NextTokenPrediction(model)(batch)
-            logits = model(batch.input_ids, packing=batch.packing)
-            changed = batch.input_ids.clone()
-            changed[2] = 263
-            new_logits = model(changed, packing=batch.packing)
+            objective = NextTokenPrediction(model)
+            actual = objective(batch)
+            logits = objective.prediction_logits(batch)
+            batch.input_ids[2] = 263
+            new_logits = objective.prediction_logits(batch)
             torch.testing.assert_close(logits[:2], new_logits[:2])
             reference = torch.cat(
-                [model(sample[None, :-1].cuda())[0] for sample in samples]
+                [
+                    batched_causal_logits(model, sample[None, :-1].cuda())[0]
+                    for sample in samples
+                ]
             )
             expected = torch.nn.functional.cross_entropy(
                 reference, batch.target_ids, reduction="sum"
@@ -136,8 +158,16 @@ class ObjectivesTest(unittest.TestCase):
                 optimizer = torch.optim.SGD(objective.parameters(), lr=0.1)
                 before = objective.mask_embedding.detach().clone()
                 # Isolate the embedding and projection on CPU. Packed attention runs on CUDA.
-                with patch.object(
-                    model.transformer, "forward", side_effect=lambda inputs, **_: inputs
+                with (
+                    patch.object(
+                        model.transformer,
+                        "forward",
+                        side_effect=lambda inputs, **_: inputs,
+                    ),
+                    patch(
+                        "silt.objectives.attention_masks.compiled_create_block_mask",
+                        create_mask,
+                    ),
                 ):
                     objective(prepared).backward()
                 optimizer.step()
@@ -154,8 +184,13 @@ class ObjectivesTest(unittest.TestCase):
                 (run / "config.json").write_text(json.dumps({"model": preset["model"]}))
                 clone = CheckpointManager(run).load_model().eval()
                 ids = batch.input_ids[None]
-                self.assertEqual(clone(ids).shape[-1], tokenizer.vocab_size)
-                torch.testing.assert_close(clone(ids), model.eval()(ids))
+                self.assertEqual(
+                    batched_causal_logits(clone, ids).shape[-1], tokenizer.vocab_size
+                )
+                torch.testing.assert_close(
+                    batched_causal_logits(clone, ids),
+                    batched_causal_logits(model.eval(), ids),
+                )
                 self.assertIs(
                     clone.lm_head.weight is clone.token_embedding.weight, tied
                 )

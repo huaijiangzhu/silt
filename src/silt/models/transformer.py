@@ -2,13 +2,12 @@
 
 import torch
 from torch import nn
+from torch.nn.attention.flex_attention import BlockMask
 
 from silt.config import ModelConfig
 from silt.models.attention import (
-    AttentionLayout,
     AttentionMask,
     FullAttention,
-    build_packed_attention_mask,
 )
 from silt.models.rotary_position_embedding import RotaryPositionEmbedding
 
@@ -65,32 +64,30 @@ class Transformer(nn.Module):
         self,
         input_embeddings: torch.Tensor,
         *,
-        packing: AttentionLayout | None = None,
+        position_ids: torch.Tensor,
+        attention_mask: AttentionMask,
     ) -> torch.Tensor:
-        """Preserve the shape of batched [B, S, D] or packed [T, D] embeddings."""
-        if packing is None:
-            if input_embeddings.ndim != 3 or input_embeddings.size(1) == 0:
-                raise ValueError(
-                    "Expected nonempty [batch, sequence, width] embeddings"
-                )
-            if input_embeddings.size(1) > self.context_length:
-                raise ValueError("Sequence exceeds context_length")
-            position_ids = torch.arange(
-                input_embeddings.size(1), device=input_embeddings.device
-            )
-            attention_mask = position_ids[:, None] >= position_ids[None, :]
-        else:
-            position_ids = packing.position_ids
-            if (
-                input_embeddings.ndim != 2
-                or input_embeddings.shape[:-1] != position_ids.shape
-            ):
-                raise ValueError("Expected one packed embedding per position")
+        """Use the caller's positions and visibility in every attention layer."""
+        if isinstance(attention_mask, BlockMask):
+            if input_embeddings.ndim != 2:
+                raise ValueError("Expected packed [tokens, width] embeddings")
             if not input_embeddings.is_cuda:
                 raise RuntimeError(
                     "Packed attention requires CUDA. Use batched inputs for CPU generation."
                 )
-            attention_mask = build_packed_attention_mask(packing)
+        elif input_embeddings.ndim != 3 or input_embeddings.size(1) == 0:
+            raise ValueError("Expected nonempty [batch, sequence, width] embeddings")
+        elif input_embeddings.size(1) > self.context_length:
+            raise ValueError("Sequence exceeds context_length")
+
+        length = input_embeddings.size(-2)
+        if position_ids.shape != (length,) or attention_mask.shape[-2:] != (
+            length,
+            length,
+        ):
+            raise ValueError(
+                "Positions and attention mask must match the number of tokens"
+            )
 
         rotations = self.rotary_position_embedding(position_ids)
         hidden_states = self.drop(input_embeddings)

@@ -14,21 +14,24 @@ class TransformerTest(unittest.TestCase):
     """Check the residual paths independently of the token embedding and head."""
 
     def test_shared_batched_attention_mask(self) -> None:
-        """Use the same causal mask in every layer during generation."""
+        """Use the supplied attention mask unchanged in every layer."""
         config = ModelConfig(
             n_layer=2, n_head=2, n_embd=32, context_length=8, dropout=0
         )
         transformer = Transformer(config)
+        mask = torch.ones(5, 5, dtype=torch.bool).triu()
         with patch.object(
             F, "scaled_dot_product_attention", wraps=F.scaled_dot_product_attention
         ) as attention:
-            transformer(torch.randn(2, 5, config.n_embd))
+            transformer(
+                torch.randn(2, 5, config.n_embd),
+                position_ids=torch.arange(5),
+                attention_mask=mask,
+            )
         masks = [call.kwargs["attn_mask"] for call in attention.call_args_list]
         self.assertEqual(len(masks), 2)
         self.assertIs(masks[0], masks[1])
-        torch.testing.assert_close(
-            masks[0], torch.ones((5, 5), dtype=torch.bool).tril()
-        )
+        self.assertIs(masks[0], mask)
 
     def test_pre_norm_and_final_rms_norm(self) -> None:
         """Use nonzero means and small magnitudes to expose centering and epsilon."""
@@ -46,4 +49,7 @@ class TransformerTest(unittest.TestCase):
         mask = torch.ones(2, 2, dtype=torch.bool).tril()
         hidden = x + block.attn(normalize(x), rotations, mask)
         hidden = hidden + block.mlp(normalize(hidden))
-        torch.testing.assert_close(model(x), normalize(hidden))
+        torch.testing.assert_close(
+            model(x, position_ids=torch.arange(2), attention_mask=mask),
+            normalize(hidden),
+        )

@@ -9,25 +9,42 @@ from torch.nn import functional as F
 from torch.nn.utils.rnn import pad_sequence
 
 from silt.config import ModelConfig
-from silt.data import SequencePacking, build_next_token_batch
+from silt.data import PackedBatch, build_next_token_batch
 from silt.models import LanguageModel
+from silt.objectives import NextTokenPrediction
 from silt.tokenizers import SpecialToken
 
 
+def batched_causal_logits(
+    model: LanguageModel, input_ids: torch.Tensor
+) -> torch.Tensor:
+    """Use a triangular SDPA reference independent of the packed objective."""
+    length = input_ids.size(1)
+    return model(
+        input_ids,
+        position_ids=torch.arange(length, device=input_ids.device),
+        attention_mask=torch.ones(
+            length, length, dtype=torch.bool, device=input_ids.device
+        ).tril(),
+    )
+
+
 def run_step(
-    model: LanguageModel,
-    inputs: torch.Tensor,
-    targets: torch.Tensor,
-    packing: SequencePacking | None = None,
+    objective: NextTokenPrediction, batch: PackedBatch | torch.Tensor
 ) -> torch.Tensor:
     """Time the same forward, cross-entropy and backward work on both paths."""
-    model.zero_grad(set_to_none=True)
+    objective.zero_grad(set_to_none=True)
     with torch.autocast("cuda", dtype=torch.bfloat16):
-        logits = model(inputs, packing=packing)
-        objective = F.cross_entropy(
+        if isinstance(batch, PackedBatch):
+            logits = objective.prediction_logits(batch)
+            targets = batch.target_ids
+        else:
+            logits = batched_causal_logits(objective.model, batch[:, :-1])
+            targets = batch[:, 1:]
+        loss = F.cross_entropy(
             logits.flatten(0, -2), targets.flatten(), ignore_index=SpecialToken.PAD
         )
-    objective.backward()
+    loss.backward()
     return logits.detach()
 
 
@@ -37,10 +54,10 @@ def check_parity(model: LanguageModel, samples: list[torch.Tensor]) -> dict[str,
     batch = build_next_token_batch({"synthetic": samples}).to(str(device))
     padded = pad_sequence(samples, batch_first=True).to(device)
     targets = padded[:, 1:]
-    model.eval()
-    reference = run_step(model, padded[:, :-1], targets)[targets != SpecialToken.PAD]
+    objective = NextTokenPrediction(model).eval()
+    reference = run_step(objective, padded)[targets != SpecialToken.PAD]
     gradients = [p.grad.clone() for p in model.parameters()]
-    packed = run_step(model, batch.input_ids, batch.target_ids, batch.packing)
+    packed = run_step(objective, batch)
     atol, rtol = 0.02, 0.05
     torch.testing.assert_close(packed, reference, atol=atol, rtol=rtol)
     packed_loss = F.cross_entropy(packed.float(), batch.target_ids)
@@ -73,17 +90,15 @@ def benchmark(iterations: int) -> None:
     print(json.dumps(check_parity(model, samples)))
     packed = build_next_token_batch({"synthetic": samples}).to("cuda")
     padded = pad_sequence(samples, batch_first=True).cuda()
-    for name, inputs, targets, packing in [
-        ("padded", padded[:, :-1], padded[:, 1:], None),
-        ("packed", packed.input_ids, packed.target_ids, packed.packing),
-    ]:
+    objective = NextTokenPrediction(model).eval()
+    for name, batch in [("padded", padded), ("packed", packed)]:
         for _ in range(3):
-            run_step(model, inputs, targets, packing)
+            run_step(objective, batch)
         torch.cuda.synchronize()
         torch.cuda.reset_peak_memory_stats()
         start = time.perf_counter()
         for _ in range(iterations):
-            run_step(model, inputs, targets, packing)
+            run_step(objective, batch)
         torch.cuda.synchronize()
         elapsed = time.perf_counter() - start
         metrics = {

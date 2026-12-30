@@ -4,6 +4,17 @@ Both objectives wrap the same `LanguageModel` and return a summed loss.
 `NextTokenPrediction` scores each shifted target including EOS. Use it for
 validation regardless of the training objective.
 
+## Positions and visibility
+
+Build one FlexAttention `BlockMask` per batch on the training device.
+Pass `position_ids` and `attention_mask` explicitly to the model.
+
+For next-token prediction, `build_causal_attention` derives each token's
+sample start from `PackedBatch.sample_offsets`. Subtract that start from
+the token index for RoPE. Allow keys from the start through the query.
+Pass the known token count to `repeat_interleave` to avoid synchronizing
+with the GPU for the output length.
+
 ## Masked block denoising
 
 `build_denoising_batch` consumes a clean `PackedBatch` in the CPU loader.
@@ -29,7 +40,8 @@ clean A and noisy B′. The first position of both A and A′ is BOS or the
 carry token. Keep those copies separate so A′ cannot read clean answers
 through BOS. RoPE positions coincide for clean and noisy copies.
 
-`BlockPacking.from_clean_prefixes` derives the two visible ranges per query.
-Keep sample isolation and visibility in `allows_attention`. Check these
-masks on CPU and compare packed logits and gradients against individual
-clean prefixes on CUDA in `tests/test_mixed_blocks.py`.
+`pack_mixed_blocks` prepares the positions and two visible ranges per
+query in the CPU worker. `build_denoising_attention_mask` uses those ranges
+to allow the clean prefix and the current block. Check the visibility rules
+on CPU and compare packed logits and gradients against individual clean
+prefixes on CUDA in `tests/test_mixed_blocks.py`.

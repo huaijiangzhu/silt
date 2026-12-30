@@ -29,20 +29,7 @@ class DataLoaderTest(unittest.TestCase):
         self.assertEqual(batch.tokens_by_source, {"a": 3, "b": 2})
         self.assertEqual(batch.input_ids.tolist(), [1, 4, 5, 1, 6])
         self.assertEqual(batch.target_ids.tolist(), [4, 5, 2, 6, 2])
-        self.assertEqual(batch.packing.position_ids.tolist(), [0, 1, 2, 0, 1])
-        self.assertEqual(batch.packing.sample_offsets.tolist(), [0, 3, 5])
-
-    def test_packed_causality(self) -> None:
-        """Restart the causal mask at the start of every sample, including singletons."""
-        batch = make_test_batch(
-            [torch.tensor([1, 4, 2]), torch.tensor([1, 5, 6, 2]), torch.tensor([1, 2])]
-        )
-        indices = torch.arange(6)
-        allowed = batch.packing.allows_attention(indices[:, None], indices[None, :])
-        expected = torch.block_diag(
-            *(torch.ones(n, n, dtype=torch.bool).tril() for n in (2, 3, 1))
-        )
-        torch.testing.assert_close(allowed, expected)
+        self.assertEqual(batch.sample_offsets.tolist(), [0, 3, 5])
 
     def test_only_advance_selected_source(self) -> None:
         """One target per batch can alternate between sources inside a document."""
@@ -84,9 +71,7 @@ class DataLoaderTest(unittest.TestCase):
         splits = DocumentSplits(training={"a": ["x" * 249, "y" * 99]}, validation={})
         data = TrainingData(UnicodeBPE(["x", "y"], []), splits, 1, config)
         batch = next(data.training_batches())
-        self.assertEqual(
-            sorted(batch.packing.sample_offsets.diff()[:2].tolist()), [100, 250]
-        )
+        self.assertEqual(sorted(batch.sample_offsets.diff()[:2].tolist()), [100, 250])
         self.assertEqual(batch.num_targets, 512)
 
     def test_exhausted_source(self) -> None:
@@ -155,8 +140,7 @@ class DataLoaderTest(unittest.TestCase):
         batch = build_next_token_batch({"a": reader.read_samples(8, split_to_fit=True)})
         self.assertEqual(batch.input_ids.tolist(), [1, 4, 1, 5, 6, 7, 8, 9])
         self.assertEqual(batch.target_ids.tolist(), [4, 2, 5, 6, 7, 8, 9, 2])
-        self.assertEqual(batch.packing.sample_offsets.tolist(), [0, 2, 5, 8])
-        self.assertEqual(batch.packing.position_ids.tolist(), [0, 1, 0, 1, 2, 0, 1, 2])
+        self.assertEqual(batch.sample_offsets.tolist(), [0, 2, 5, 8])
         self.assertEqual(batch.tokens_by_source, {"a": 8})
         self.assertNotIn(SpecialToken.BOS, batch.target_ids)
         self.assertEqual(batch.target_ids.tolist().count(SpecialToken.EOS), 2)

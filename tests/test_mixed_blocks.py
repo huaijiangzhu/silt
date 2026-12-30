@@ -6,11 +6,14 @@ from unittest.mock import patch
 
 import torch
 from torch.nn import functional as F
+from torch.nn.attention.flex_attention import create_mask
 
+from benchmarks.attention import batched_causal_logits
 from silt.config import ModelConfig, TrainingConfig
 from silt.data import SampleReader, tokenize_documents
 from silt.models import LanguageModel
 from silt.objectives import MaskedBlockDenoising
+from silt.objectives.attention_masks import build_denoising_attention_mask
 from silt.objectives.block_attention import (
     MASK_ID,
     pack_mixed_blocks,
@@ -69,12 +72,13 @@ class MixedBlocksTest(unittest.TestCase):
             [torch.tensor([1, 5, 2]), torch.tensor([1, 4, 5, 6, 7, 2])]
         )
         blocks = pack_mixed_blocks(batch, torch.tensor([1, 4]))
-        packing = blocks.packing
         self.assertEqual(
-            packing.position_ids.tolist(), [0, 1, 0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 6, 7]
+            blocks.position_ids.tolist(), [0, 1, 0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 6, 7]
         )
-        indices = torch.arange(14)
-        allowed = packing.allows_attention(indices[:, None], indices[None, :])
+        with patch(
+            "silt.objectives.attention_masks.compiled_create_block_mask", create_mask
+        ):
+            allowed = build_denoising_attention_mask(blocks.visible_ranges)[0, 0]
         # Clean A and noisy A′ each have their own BOS.
         # B′ sees clean A but never A′. A′ cannot see its own answer.
         visible = (
@@ -102,12 +106,12 @@ class MixedBlocksTest(unittest.TestCase):
         self.assertEqual(batch.target_ids.tolist().count(SpecialToken.EOS), 1)
         for width in (4, 8):
             blocks = pack_mixed_blocks(batch, torch.full((3,), width))
-            self.assertEqual(blocks.packing.position_ids.max().item(), 15)
+            self.assertEqual(blocks.position_ids.max().item(), 15)
             self.assertEqual(
                 blocks.diffusion_lengths.tolist(),
                 ([width - 1] + [width] * (16 // width - 1)) * 2 + [1],
             )
-            first_targets = blocks.target_slots[batch.packing.sample_offsets[:-1]]
+            first_targets = blocks.target_slots[batch.sample_offsets[:-1]]
             torch.testing.assert_close(
                 blocks.input_ids[first_targets - 1],
                 torch.stack([s[0] for s in samples]),
@@ -134,7 +138,8 @@ class MixedBlocksTest(unittest.TestCase):
         blocks.input_ids[blocks.target_slots[~scores]] = batch.target_ids[~scores]
         prepared = DenoisingBatch(
             input_ids=blocks.input_ids,
-            packing=blocks.packing,
+            position_ids=blocks.position_ids,
+            visible_ranges=blocks.visible_ranges,
             prediction_slots=blocks.target_slots,
             target_ids=batch.target_ids,
             loss_weights=torch.ones_like(batch.target_ids, dtype=torch.float32),
@@ -144,7 +149,10 @@ class MixedBlocksTest(unittest.TestCase):
         with torch.autocast("cuda", dtype=torch.bfloat16):
             logits = objective.prediction_logits(prepared.to("cuda")).float()
         torch.testing.assert_close(
-            logits[:3], model(samples[0][None, :-1].cuda())[0], atol=0.02, rtol=0.05
+            logits[:3],
+            batched_causal_logits(model, samples[0][None, :-1].cuda())[0],
+            atol=0.02,
+            rtol=0.05,
         )
 
         reference = []
@@ -265,7 +273,7 @@ class MixedBlocksTest(unittest.TestCase):
         )[4:6]
         expected = 2 * F.cross_entropy(first, sample[[1, 3]], reduction="sum")
         expected += F.cross_entropy(tail, sample[-2:], reduction="sum")
-        logits = model(ar_sample[None, :-1])[0]
+        logits = batched_causal_logits(model, ar_sample[None, :-1])[0]
         expected += F.cross_entropy(logits, ar_sample[1:], reduction="sum")
         count = sum(len(s) - 1 for s in samples)
         torch.testing.assert_close(

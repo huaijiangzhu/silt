@@ -165,12 +165,11 @@ class TrainingDataTest(unittest.TestCase):
                     history.append(batch.tokens_by_source)
                     self.assertEqual(sum(batch.tokens_by_source.values()), 67)
                     self.assertEqual(batch.num_targets, 67)
-                    self.assertLess(
-                        batch.packing.position_ids.max().item(),
-                        config.model.context_length,
-                    )
                     if mixed:
                         self.assertIsInstance(batch, DenoisingBatch)
+                        self.assertLess(
+                            batch.position_ids.max().item(), config.model.context_length
+                        )
                         self.assertEqual(
                             batch.prediction_slots.shape, batch.target_ids.shape
                         )
@@ -179,7 +178,7 @@ class TrainingDataTest(unittest.TestCase):
                         )
                     else:
                         self.assertLessEqual(
-                            batch.packing.sample_offsets.diff().max().item(),
+                            batch.sample_offsets.diff().max().item(),
                             config.max_targets_per_sample,
                         )
                 self.assertEqual(len(history), 32)
@@ -215,10 +214,8 @@ class TrainingDataTest(unittest.TestCase):
             self.assertEqual(left.tokens_by_source, right.tokens_by_source)
             torch.testing.assert_close(left.input_ids, right.input_ids)
             torch.testing.assert_close(left.target_ids, right.target_ids)
-            self.assertGreater(
-                len(right.packing.sample_offsets), len(left.packing.sample_offsets)
-            )
-            self.assertLessEqual(right.packing.sample_offsets.diff().max().item(), 13)
+            self.assertGreater(len(right.sample_offsets), len(left.sample_offsets))
+            self.assertLessEqual(right.sample_offsets.diff().max().item(), 13)
 
     def test_target_ratios(self) -> None:
         """A short and a long source contribute the requested share of real targets."""
@@ -363,10 +360,8 @@ class TrainingDataTest(unittest.TestCase):
         )
         for source, batch in batches:
             self.assertEqual(batch.tokens_by_source, {source: batch.num_targets})
-        self.assertEqual(
-            batches[0][1].packing.sample_offsets.tolist(), [0, 40, 80, 120]
-        )
-        self.assertEqual(batches[1][1].packing.sample_offsets.tolist(), [0, 64, 81])
+        self.assertEqual(batches[0][1].sample_offsets.tolist(), [0, 40, 80, 120])
+        self.assertEqual(batches[1][1].sample_offsets.tolist(), [0, 64, 81])
         targets = torch.cat([b.target_ids for _, b in batches])
         self.assertEqual(
             targets.tolist(),

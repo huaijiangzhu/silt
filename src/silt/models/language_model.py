@@ -7,7 +7,7 @@ import torch
 from torch import nn
 
 from silt.config import ModelConfig
-from silt.models.attention import AttentionLayout
+from silt.models.attention import AttentionMask
 from silt.models.initialization import build_lm_head, initialize_weights
 from silt.models.transformer import Transformer
 
@@ -36,15 +36,16 @@ class LanguageModel(nn.Module):
         return self
 
     def forward(
-        self, input_ids: torch.Tensor, *, packing: AttentionLayout | None = None
+        self,
+        input_ids: torch.Tensor,
+        *,
+        position_ids: torch.Tensor,
+        attention_mask: AttentionMask,
     ) -> torch.Tensor:
-        """Return next-token logits at each position."""
-        input_embeddings = self.token_embedding(input_ids)
-        hidden_states = self.transformer(input_embeddings, packing=packing)
+        """Project every input position using the supplied attention mask."""
+        hidden_states = self.transformer(
+            self.token_embedding(input_ids),
+            position_ids=position_ids,
+            attention_mask=attention_mask,
+        )
         return self.lm_head(hidden_states)
-
-    def next_token_logits(self, input_ids: torch.Tensor) -> torch.Tensor:
-        """Project only the final position of each equal-length prefix."""
-        input_embeddings = self.token_embedding(input_ids)
-        hidden_states = self.transformer(input_embeddings)
-        return self.lm_head(hidden_states[:, -1])

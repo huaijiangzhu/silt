@@ -1,55 +1,16 @@
 """Full attention for packed training and batched generation."""
 
-from typing import Protocol
-
 import torch
 from torch import nn
 from torch.nn import functional as F
-from torch.nn.attention.flex_attention import (
-    BlockMask,
-    create_block_mask,
-    flex_attention,
-)
+from torch.nn.attention.flex_attention import BlockMask, flex_attention
 
 from silt.config import ModelConfig
 from silt.models.rotary_position_embedding import apply_rope
 
 type AttentionMask = torch.Tensor | BlockMask
 
-compiled_create_block_mask = torch.compile(
-    create_block_mask, dynamic=True, fullgraph=True
-)
 compiled_flex_attention = torch.compile(flex_attention, dynamic=True, fullgraph=True)
-
-
-class AttentionLayout(Protocol):
-    """Provide position IDs and key visibility for a packed token stream."""
-
-    @property
-    def position_ids(self) -> torch.Tensor: ...
-
-    def allows_attention(
-        self, query: torch.Tensor, key: torch.Tensor
-    ) -> torch.Tensor: ...
-
-
-def build_packed_attention_mask(packing: AttentionLayout) -> BlockMask:
-    """Build one mask shared by all attention heads and Transformer layers."""
-
-    def visible(
-        batch: torch.Tensor, head: torch.Tensor, query: torch.Tensor, key: torch.Tensor
-    ) -> torch.Tensor:
-        return packing.allows_attention(query, key)
-
-    length = packing.position_ids.numel()
-    return compiled_create_block_mask(
-        visible,
-        B=1,
-        H=1,
-        Q_LEN=length,
-        KV_LEN=length,
-        device=packing.position_ids.device,
-    )
 
 
 class FullAttention(nn.Module):

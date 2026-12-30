@@ -13,9 +13,8 @@ from silt.config import (
     MaskedBlockDenoisingConfig,
     TrainingConfig,
 )
-from silt.data.collator import build_next_token_batch
 from silt.data.dataset import PackedDataset, SampleReader
-from silt.data.packing import PackedBatch
+from silt.data.packing import PackedBatch, build_next_token_batch
 from silt.data.sampler import (
     ShuffledSampler,
     TokenBudgetSampler,

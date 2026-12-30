@@ -6,6 +6,7 @@ from torch.nn import functional as F
 
 from silt.data import PackedBatch
 from silt.models import LanguageModel
+from silt.objectives.attention_masks import build_causal_attention
 
 
 class NextTokenPrediction(nn.Module):
@@ -16,7 +17,14 @@ class NextTokenPrediction(nn.Module):
         super().__init__()
         self.model = model
 
+    def prediction_logits(self, batch: PackedBatch) -> torch.Tensor:
+        """Score every input position with a fresh causal prefix per sample."""
+        position_ids, attention_mask = build_causal_attention(batch)
+        return self.model(
+            batch.input_ids, position_ids=position_ids, attention_mask=attention_mask
+        )
+
     def forward(self, batch: PackedBatch) -> torch.Tensor:
         """Sum negative log probabilities so callers can weight by token count."""
-        logits = self.model(batch.input_ids, packing=batch.packing)
+        logits = self.prediction_logits(batch)
         return F.cross_entropy(logits, batch.target_ids, reduction="sum")

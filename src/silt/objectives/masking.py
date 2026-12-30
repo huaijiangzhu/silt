@@ -7,7 +7,6 @@ import torch
 
 from silt.data.packing import PackedBatch
 from silt.objectives.block_attention import (
-    BlockPacking,
     pack_mixed_blocks,
     sample_block_sizes,
 )
@@ -18,7 +17,8 @@ class DenoisingBatch:
     """Hidden state prediction_slots[i] predicts target_ids[i] with loss_weights[i]."""
 
     input_ids: torch.Tensor
-    packing: BlockPacking
+    position_ids: torch.Tensor
+    visible_ranges: torch.Tensor
     prediction_slots: torch.Tensor
     target_ids: torch.Tensor
     loss_weights: torch.Tensor
@@ -29,7 +29,8 @@ class DenoisingBatch:
         """Transfer all model inputs together, leaving accounting metadata on CPU."""
         return type(self)(
             input_ids=self.input_ids.to(device, non_blocking=non_blocking),
-            packing=self.packing.to(device, non_blocking=non_blocking),
+            position_ids=self.position_ids.to(device, non_blocking=non_blocking),
+            visible_ranges=self.visible_ranges.to(device, non_blocking=non_blocking),
             prediction_slots=self.prediction_slots.to(
                 device, non_blocking=non_blocking
             ),
@@ -72,7 +73,7 @@ def build_denoising_batch(
     Count all original targets by source before masking.
     """
     rng = torch.Generator().manual_seed(seed + batch_index)
-    count = len(batch.packing.sample_offsets) - 1
+    count = len(batch.sample_offsets) - 1
     widths = sample_block_sizes(count, block_sizes, rng)
     blocks = pack_mixed_blocks(batch, widths)
 
@@ -92,7 +93,8 @@ def build_denoising_batch(
     blocks.input_ids[blocks.target_slots[reveal]] = batch.target_ids[reveal]
     return DenoisingBatch(
         input_ids=blocks.input_ids,
-        packing=blocks.packing,
+        position_ids=blocks.position_ids,
+        visible_ranges=blocks.visible_ranges,
         prediction_slots=blocks.target_slots[selected],
         target_ids=batch.target_ids[selected],
         loss_weights=weights[selected],

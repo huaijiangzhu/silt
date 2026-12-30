@@ -46,7 +46,9 @@ Each sample holds one conditioning token followed by its targets. At a cut,
 carry the last target into the next sample as input. Never insert BOS or EOS
 at a cut. `build_next_token_batch` shifts the samples from all selected
 sources independently, then concatenates the inputs and labels once.
-Each sample restarts positions and has its own attention segment.
+`PackedBatch` contains those flat token arrays, per-source target counts
+and `sample_offsets` including the exclusive end. Leave RoPE positions and
+attention rules to the [training objectives](../objectives/AGENTS.md).
 
 ## Positional sampling
 
