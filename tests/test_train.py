@@ -58,6 +58,8 @@ class TrainingTest(unittest.TestCase):
             )
             preset = json.loads(TINY_CONFIG_PATH.read_text())
             preset["token_mixture"] = {"unselected": 0.5}
+            preset["use_cuda_graph"] = True
+            preset["eval_interval_tokens"] = 336
             preset["max_training_tokens"] = 657
             preset["model"]["context_length"] = 21
             preset["tokens_per_batch"] = 84
@@ -92,6 +94,7 @@ class TrainingTest(unittest.TestCase):
                 json.loads(line)
                 for line in (run / "metrics.jsonl").read_text().splitlines()
             ]
+            self.assertEqual([m["step"] for m in metrics], [4, 8])
             last = metrics[-1]
             self.assertEqual(last["objective"], "next_token_prediction")
             # Eight full 84-target batches cross the 657-token threshold.

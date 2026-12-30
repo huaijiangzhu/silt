@@ -40,6 +40,14 @@ At context length 256 each sample can have 256 targets for pure AR and 255
 for mixed diffusion, which includes BOS or a carry token in the first block.
 Use target tokens for warmup, evaluation intervals and the training budget.
 
+## CUDA graph replay
+
+The AR preset enables `use_cuda_graph` for training. Set it to `false` in
+a copy of the preset to compare with eager updates. Both paths use fused
+AdamW and the same token-based schedule. Keep it disabled for masked block
+denoising, where the number of model inputs and selected targets can vary
+each step. Validation and generation always run outside the graph.
+
 ## Tokenization and CPU prefetch
 
 Both presets share `tokenization_workers` (6) across all sources and both

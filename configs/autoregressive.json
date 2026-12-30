@@ -43,6 +43,7 @@
   "documents_per_tokenization_batch": 256,
   "prefetch_depth": 2,
   "precision": "bf16",
+  "use_cuda_graph": true,
   "tokens_per_batch": 2048,
   "max_training_tokens": 50000000,
   "warmup_tokens": 200000,

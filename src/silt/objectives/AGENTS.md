@@ -1,9 +1,10 @@
 # Training objectives
 
-Both objectives accept a clean CPU `PackedBatch`, wrap the same
+Both objectives accept a clean `PackedBatch`, wrap the same
 `LanguageModel` and return a summed loss. Keep the inputs intact so the
-same batch can be scored by either objective. Each objective submits
-non-blocking transfers to the model device in the training process.
+same batch can be scored by either objective. Eager objectives transfer CPU
+inputs to the model device. With CUDA graphs the training step stages
+AR inputs in fixed-size device buffers before replay.
 `NextTokenPrediction` scores each shifted target including EOS. Use it for
 validation regardless of the training objective.
 

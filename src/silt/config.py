@@ -130,6 +130,7 @@ class TrainingConfig(BaseModel):
     objective: ObjectiveConfig
     split: SplitConfig
     precision: Literal["fp32", "bf16"]
+    use_cuda_graph: StrictBool = False
     max_training_tokens: PositiveInt
     tokens_per_batch: int = Field(gt=0, strict=True)
     seeds: TrainingSeeds
@@ -156,9 +157,13 @@ class TrainingConfig(BaseModel):
         return self.model.context_length
 
     @model_validator(mode="after")
-    def validate_block_alignment(self) -> Self:
-        """Keep rounded blocks, including their conditioning token, in context."""
-        if isinstance(self.objective, MaskedBlockDenoisingConfig) and any(
+    def validate_denoising_settings(self) -> Self:
+        """Denoising expands batches dynamically and requires aligned blocks."""
+        if not isinstance(self.objective, MaskedBlockDenoisingConfig):
+            return self
+        if self.use_cuda_graph:
+            raise ValueError("use_cuda_graph requires next_token_prediction")
+        if any(
             self.model.context_length % width for width in self.objective.block_sizes
         ):
             raise ValueError("block_sizes must divide model.context_length")
