@@ -36,14 +36,14 @@ class MaskedBlockDenoising(nn.Module):
         )
         hidden_states = self.model.transformer(
             inputs,
-            position_ids=batch.position_ids,
+            rope_positions=batch.rope_positions,
             attention_mask=build_block_denoising_attention_mask(batch.visible_ranges),
         )
-        predictions = hidden_states.index_select(0, batch.prediction_slots)
+        predictions = hidden_states.index_select(0, batch.supervised_token_indices)
         return self.model.lm_head(predictions)
 
     def forward(self, batch: DenoisingBatch) -> torch.Tensor:
-        """Sum unit-weight next-token losses and inverse-probability denoising losses."""
+        """Sum unit-weight next-token losses and denoising losses normalized per block."""
         logits = self.prediction_logits(batch)
         losses = F.cross_entropy(logits, batch.target_ids, reduction="none")
         return (losses * batch.loss_weights).sum()

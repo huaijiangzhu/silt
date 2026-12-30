@@ -73,7 +73,7 @@ class MixedBlocksTest(unittest.TestCase):
         )
         blocks = pack_mixed_blocks(batch, torch.tensor([1, 4]))
         self.assertEqual(
-            blocks.position_ids.tolist(), [0, 1, 0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 6, 7]
+            blocks.rope_positions.tolist(), [0, 1, 0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 6, 7]
         )
         with patch(
             "silt.objectives.attention_masks.compiled_create_block_mask", create_mask
@@ -106,17 +106,19 @@ class MixedBlocksTest(unittest.TestCase):
         self.assertEqual(batch.target_ids.tolist().count(SpecialToken.EOS), 1)
         for width in (4, 8):
             blocks = pack_mixed_blocks(batch, torch.full((3,), width))
-            self.assertEqual(blocks.position_ids.max().item(), 15)
+            self.assertEqual(blocks.rope_positions.max().item(), 15)
             self.assertEqual(
                 blocks.diffusion_lengths.tolist(),
                 ([width - 1] + [width] * (16 // width - 1)) * 2 + [1],
             )
-            first_targets = blocks.target_slots[batch.sample_offsets[:-1]]
+            first_targets = blocks.target_to_input_index[batch.sample_offsets[:-1]]
             torch.testing.assert_close(
                 blocks.input_ids[first_targets - 1],
                 torch.stack([s[0] for s in samples]),
             )
-            self.assertTrue((blocks.input_ids[blocks.target_slots] == MASK_ID).all())
+            self.assertTrue(
+                (blocks.input_ids[blocks.target_to_input_index] == MASK_ID).all()
+            )
 
     @requires_cuda
     def test_mixed_logits_and_gradients(self) -> None:
@@ -135,12 +137,14 @@ class MixedBlocksTest(unittest.TestCase):
         self.assertEqual(blocks.diffusion_lengths.tolist(), [3, 2, 7, 8, 1])
         scores = torch.arange(len(batch.target_ids)) % 2 == 0
         scores |= blocks.autoregressive
-        blocks.input_ids[blocks.target_slots[~scores]] = batch.target_ids[~scores]
+        blocks.input_ids[blocks.target_to_input_index[~scores]] = batch.target_ids[
+            ~scores
+        ]
         prepared = DenoisingBatch(
             input_ids=blocks.input_ids,
-            position_ids=blocks.position_ids,
+            rope_positions=blocks.rope_positions,
             visible_ranges=blocks.visible_ranges,
-            prediction_slots=blocks.target_slots,
+            supervised_token_indices=blocks.target_to_input_index,
             target_ids=batch.target_ids,
             loss_weights=torch.ones_like(batch.target_ids, dtype=torch.float32),
             num_targets=batch.num_targets,
@@ -165,7 +169,7 @@ class MixedBlocksTest(unittest.TestCase):
                 canvas = torch.full((offset + width,), MASK_ID)
                 canvas[:first] = sample[:first]
                 canvas[first:end] = blocks.input_ids[
-                    blocks.target_slots[start : start + n]
+                    blocks.target_to_input_index[start : start + n]
                 ]
                 reference.append(
                     reference_block_logits(objective, canvas.cuda(), width)[first:end]
@@ -200,7 +204,7 @@ class MixedBlocksTest(unittest.TestCase):
         torch.testing.assert_close(torch.get_rng_state(), before)
         torch.testing.assert_close(prepared.input_ids, batch.input_ids)
         torch.testing.assert_close(prepared.target_ids, batch.target_ids)
-        torch.testing.assert_close(prepared.prediction_slots, torch.arange(4))
+        torch.testing.assert_close(prepared.supervised_token_indices, torch.arange(4))
         torch.testing.assert_close(prepared.loss_weights, torch.ones(4))
 
     def test_mixed_objective(self) -> None:
@@ -230,7 +234,10 @@ class MixedBlocksTest(unittest.TestCase):
         torch.testing.assert_close(
             prepared.target_ids, torch.cat([s[1:] for s in samples])
         )
-        torch.testing.assert_close(prepared.loss_weights, torch.ones(9))
+        # Two AR targets, then three fully masked blocks of lengths 3, 2 and 2.
+        torch.testing.assert_close(
+            prepared.loss_weights, torch.tensor([1, 1] + [4 / 3] * 3 + [3 / 2] * 4)
+        )
 
     @requires_cuda
     def test_mixed_loss_and_gradients(self) -> None:
@@ -260,7 +267,7 @@ class MixedBlocksTest(unittest.TestCase):
             actual = objective(prepared.to("cuda", non_blocking=True))
 
         # The first block reveals only 261. Its two masked targets have
-        # weight two. The next block predicts 263 and EOS at weight one.
+        # weight 4/2. The next block predicts 263 and EOS at weight 3/2.
         # The final sample has no masks.
         sample, ar_sample = sample.cuda(), ar_sample.cuda()
         first = reference_block_logits(
@@ -271,8 +278,8 @@ class MixedBlocksTest(unittest.TestCase):
             torch.tensor([1, 260, 261, 262] + [MASK_ID] * 4, device="cuda"),
             4,
         )[4:6]
-        expected = 2 * F.cross_entropy(first, sample[[1, 3]], reduction="sum")
-        expected += F.cross_entropy(tail, sample[-2:], reduction="sum")
+        expected = 4 * F.cross_entropy(first, sample[[1, 3]], reduction="mean")
+        expected += 3 * F.cross_entropy(tail, sample[-2:], reduction="mean")
         logits = batched_causal_logits(model, ar_sample[None, :-1])[0]
         expected += F.cross_entropy(logits, ar_sample[1:], reduction="sum")
         count = sum(len(s) - 1 for s in samples)

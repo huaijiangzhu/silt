@@ -11,11 +11,11 @@ def next_token_logits(model: LanguageModel, input_ids: torch.Tensor) -> torch.Te
     """Use causal attention inside each prefix and project only its final position."""
     if input_ids.ndim != 2:
         raise ValueError("Expected a batch of equal-length prefixes")
-    position_ids = torch.arange(input_ids.size(1), device=input_ids.device)
+    rope_positions = torch.arange(input_ids.size(1), device=input_ids.device)
     hidden_states = model.transformer(
         model.token_embedding(input_ids),
-        position_ids=position_ids,
-        attention_mask=position_ids[:, None] >= position_ids[None, :],
+        rope_positions=rope_positions,
+        attention_mask=rope_positions[:, None] >= rope_positions[None, :],
     )
     return model.lm_head(hidden_states[:, -1])
 

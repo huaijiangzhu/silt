@@ -39,13 +39,13 @@ class LanguageModel(nn.Module):
         self,
         input_ids: torch.Tensor,
         *,
-        position_ids: torch.Tensor,
+        rope_positions: torch.Tensor,
         attention_mask: AttentionMask,
     ) -> torch.Tensor:
         """Project every input position using the supplied attention mask."""
         hidden_states = self.transformer(
             self.token_embedding(input_ids),
-            position_ids=position_ids,
+            rope_positions=rope_positions,
             attention_mask=attention_mask,
         )
         return self.lm_head(hidden_states)

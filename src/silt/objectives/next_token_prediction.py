@@ -21,11 +21,13 @@ class NextTokenPrediction(nn.Module):
 
     def prediction_logits(self, batch: PackedBatch) -> torch.Tensor:
         """Score every input position with a fresh causal prefix per sample."""
-        position_ids, attention_mask = build_next_token_positions_and_attention_mask(
+        rope_positions, attention_mask = build_next_token_positions_and_attention_mask(
             batch
         )
         return self.model(
-            batch.input_ids, position_ids=position_ids, attention_mask=attention_mask
+            batch.input_ids,
+            rope_positions=rope_positions,
+            attention_mask=attention_mask,
         )
 
     def forward(self, batch: PackedBatch) -> torch.Tensor:

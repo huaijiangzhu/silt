@@ -168,10 +168,11 @@ class TrainingDataTest(unittest.TestCase):
                     if mixed:
                         self.assertIsInstance(batch, DenoisingBatch)
                         self.assertLess(
-                            batch.position_ids.max().item(), config.model.context_length
+                            batch.rope_positions.max().item(),
+                            config.model.context_length,
                         )
                         self.assertEqual(
-                            batch.prediction_slots.shape, batch.target_ids.shape
+                            batch.supervised_token_indices.shape, batch.target_ids.shape
                         )
                         self.assertEqual(
                             batch.loss_weights.shape, batch.target_ids.shape

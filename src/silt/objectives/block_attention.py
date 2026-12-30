@@ -25,12 +25,12 @@ def expand_ranges(starts: torch.Tensor, lengths: torch.Tensor) -> torch.Tensor:
 
 @dataclass(frozen=True)
 class MixedBlocks:
-    """One prediction slot per original target, including the shifted AR slots."""
+    """Map each original target to the packed input index that predicts it."""
 
     input_ids: torch.Tensor
-    position_ids: torch.Tensor
+    rope_positions: torch.Tensor
     visible_ranges: torch.Tensor
-    target_slots: torch.Tensor
+    target_to_input_index: torch.Tensor
     diffusion_lengths: torch.Tensor
     autoregressive: torch.Tensor
 
@@ -58,7 +58,7 @@ def _block_positions_and_ranges(
     block_index = expand_ranges(torch.zeros_like(stream_lengths), stream_lengths)
     block_lengths = widths[sample]
     prefix_lengths = block_index * block_lengths
-    position_ids = expand_ranges(prefix_lengths, block_lengths)
+    rope_positions = expand_ranges(prefix_lengths, block_lengths)
 
     # A query can see its clean prefix and its own block. For example,
     # B′ sees [A, B′] even though the packed order is [A, B, A′, B′, C′].
@@ -67,7 +67,7 @@ def _block_positions_and_ranges(
     ranges = torch.stack(
         (prefix_starts, prefix_starts + prefix_lengths, offsets[:-1], offsets[1:])
     )
-    return position_ids, ranges.int().repeat_interleave(block_lengths, dim=1)
+    return rope_positions, ranges.int().repeat_interleave(block_lengths, dim=1)
 
 
 def pack_mixed_blocks(batch: PackedBatch, widths: torch.Tensor) -> MixedBlocks:
@@ -85,11 +85,11 @@ def pack_mixed_blocks(batch: PackedBatch, widths: torch.Tensor) -> MixedBlocks:
     noisy_counts = torch.where(is_ar, 0, clean_counts + 1)
     input_lengths = (clean_counts + noisy_counts) * widths
     starts = cumulative_offsets(input_lengths)[:-1]
-    position_ids, visible_ranges = _block_positions_and_ranges(
+    rope_positions, visible_ranges = _block_positions_and_ranges(
         clean_counts, noisy_counts, widths, starts
     )
 
-    input_ids = batch.input_ids.new_full(position_ids.shape, MASK_ID)
+    input_ids = batch.input_ids.new_full(rope_positions.shape, MASK_ID)
     source_starts = batch.sample_offsets[:-1]
     clean_lengths = clean_counts * widths
     input_ids[expand_ranges(starts, clean_lengths)] = batch.input_ids[
@@ -109,9 +109,9 @@ def pack_mixed_blocks(batch: PackedBatch, widths: torch.Tensor) -> MixedBlocks:
     diffusion_lengths[offsets[:-1]] -= 1
     return MixedBlocks(
         input_ids=input_ids,
-        position_ids=position_ids,
+        rope_positions=rope_positions,
         visible_ranges=visible_ranges,
-        target_slots=expand_ranges(prediction_starts, lengths),
+        target_to_input_index=expand_ranges(prediction_starts, lengths),
         diffusion_lengths=diffusion_lengths,
         autoregressive=is_ar.repeat_interleave(lengths),
     )

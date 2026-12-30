@@ -7,7 +7,7 @@ validation regardless of the training objective.
 ## Positions and visibility
 
 Build one FlexAttention `BlockMask` per batch on the training device.
-Pass `position_ids` and `attention_mask` explicitly to the model.
+Pass `rope_positions` and `attention_mask` explicitly to the model.
 
 `build_next_token_positions_and_attention_mask` derives each token's
 sample start from `PackedBatch.sample_offsets`. Subtract that start from
@@ -23,15 +23,22 @@ width uniformly per sample. Width 1 keeps the shifted inputs and scores
 every target with weight one.
 
 For wider blocks, draw an independent time t uniformly in (0, 1] per block.
-Mask each real target independently with probability t and weight its loss
-by 1/t when selected. Keep blocks with zero masked tokens. Fill partial tails
-with unscored masks. The denominator counts every original target once,
-including EOS. Keep prediction slots, labels and weights in the same order.
+Mask each real target independently with probability t. Let L count eligible
+targets in a block and K count those actually masked. Exclude the conditioning
+token and padding from both counts. Include EOS when present.
+
+Give each selected target weight `(L + 1) / K`. Under this sampling rule K
+is uniform from 0 through L. For K > 0 the weight is the conditional mean
+of `1/t` given the mask. This preserves the expected loss as long as the
+model observes the mask without receiving t. Keep zero-mask blocks with
+zero loss. Divide the batch sum once by the original target count.
 
 `MaskedBlockDenoising` owns the input-only mask embedding. Replace
 `MASK_ID` with that vector before applying the Transformer. Keep it out of
 the tokenizer, output vocabulary and language model checkpoint. Project
-only the supervised hidden states through the shared LM head.
+only the hidden states selected by `supervised_token_indices` through the
+shared LM head. Keep this one-dimensional index tensor aligned with
+`target_ids` and `loss_weights`.
 
 ## Block attention
 

@@ -64,7 +64,7 @@ class Transformer(nn.Module):
         self,
         input_embeddings: torch.Tensor,
         *,
-        position_ids: torch.Tensor,
+        rope_positions: torch.Tensor,
         attention_mask: AttentionMask,
     ) -> torch.Tensor:
         """Use the caller's positions and visibility in every attention layer."""
@@ -81,7 +81,7 @@ class Transformer(nn.Module):
             raise ValueError("Sequence exceeds context_length")
 
         length = input_embeddings.size(-2)
-        if position_ids.shape != (length,) or attention_mask.shape[-2:] != (
+        if rope_positions.shape != (length,) or attention_mask.shape[-2:] != (
             length,
             length,
         ):
@@ -89,7 +89,7 @@ class Transformer(nn.Module):
                 "Positions and attention mask must match the number of tokens"
             )
 
-        rotations = self.rotary_position_embedding(position_ids)
+        rotations = self.rotary_position_embedding(rope_positions)
         hidden_states = self.drop(input_embeddings)
         for block in self.blocks:
             hidden_states = block(hidden_states, rotations, attention_mask)

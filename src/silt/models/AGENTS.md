@@ -12,7 +12,7 @@ LayerNorm checkpoints.
 
 ## Inputs and attention
 
-Call `model(input_ids, position_ids=..., attention_mask=...)` for all token
+Call `model(input_ids, rope_positions=..., attention_mask=...)` for all token
 logits. The Transformer accepts embedded tokens with the same two keyword
 arguments. It looks up rotations once and reuses the caller's mask at every
 layer. Keep sample boundaries and visibility rules outside the model.
@@ -28,7 +28,7 @@ projection and MLP dropout remain configurable.
 
 ## Rotary position embeddings
 
-Call `self.rotary_position_embedding(position_ids)` once per Transformer pass.
+Call `self.rotary_position_embedding(rope_positions)` once per Transformer pass.
 Share the resulting complex tensor across layers. Packed samples and generation
 rows each start at position zero. Apply `apply_rope` to queries and keys only.
 Keep the rotation math and nonpersistent buffer in
