@@ -100,7 +100,7 @@ draw and token offset per source at the last consumed batch, excluding prefetch.
 
 ## CPU prefetch
 
-In `online_tokenization.py`, one `TokenizationPool` serves all active sources
+In `parallel_tokenization.py`, one `TokenizationPool` serves all active sources
 and both splits. Each worker opens the pinned version once and reads `text`
 for a batch of row numbers.
 Return separate token ID lists in draw order. Each source has its own bounded

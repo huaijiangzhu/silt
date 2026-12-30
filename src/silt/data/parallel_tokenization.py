@@ -1,4 +1,4 @@
-"""Read documents from one version of a Lance dataset and tokenize them on demand."""
+"""Tokenize Lance documents in parallel and return them in the requested order."""
 
 from collections import deque
 from collections.abc import Generator, Iterable, Iterator

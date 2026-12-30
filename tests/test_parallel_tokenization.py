@@ -11,7 +11,7 @@ import pyarrow as pa
 
 from silt.config import PredefinedSplitConfig, TrainingConfig
 from silt.data.dataloader import load_training_data
-from silt.data.online_tokenization import TokenizationPool, prefetch_in_order
+from silt.data.parallel_tokenization import TokenizationPool, prefetch_in_order
 from silt.tokenizers import UnicodeBPE, save_tokenizer
 from tests import TINY_CONFIG_PATH, make_test_loader
 
@@ -26,7 +26,7 @@ class FailingTokenizer(UnicodeBPE):
         return super().encode(text)
 
 
-class OnlineTokenizationTest(unittest.TestCase):
+class ParallelTokenizationTest(unittest.TestCase):
     """Check bounded submission, reordering, failures and snapshot pinning."""
 
     def test_order_and_backpressure(self) -> None:

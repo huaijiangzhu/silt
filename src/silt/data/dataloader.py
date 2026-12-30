@@ -14,8 +14,8 @@ from silt.data.batch_iterators import (
     ValidationBatchIterator,
 )
 from silt.data.batch_prefetch import BatchPrefetcher
-from silt.data.online_tokenization import TokenizationPool
 from silt.data.packing import PackedBatch, SampleReader
+from silt.data.parallel_tokenization import TokenizationPool
 from silt.data.sampler import TokenBudgetSampler, derive_source_seed, shuffle_rows
 from silt.data.splits import DocumentSplits, load_document_splits
 from silt.tokenizers import Tokenizer, load_tokenizer
