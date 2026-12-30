@@ -3,15 +3,14 @@ import unittest
 from collections import Counter
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import call, patch
 
 import lance
 import pyarrow as pa
 
 from silt.config import RandomSplitConfig
-from silt.data import SampleReader, TokenizedDocuments
-from silt.data.documents import load_documents
-from silt.data.splits import split_documents
+from silt.data import SampleReader
+from silt.data.documents import read_texts
+from silt.data.splits import load_document_splits
 from silt.tokenizers import SpecialToken, UnicodeBPE
 from tests import make_test_batch
 
@@ -20,20 +19,9 @@ class DocumentPackingTest(unittest.TestCase):
     """Check document sampling and transitions across sample boundaries."""
 
     def test_whole_documents(self) -> None:
-        """Encode only requested rows and retain no tensor between draws."""
+        """Retain the final token when a long document spans multiple samples."""
         tokenizer = UnicodeBPE(list("abcd"), [])
-        with patch.object(tokenizer, "encode", wraps=tokenizer.encode) as encode:
-            texts = ["abcd", "a", "abcd"]
-            dataset = TokenizedDocuments(tokenizer)
-            documents = (dataset[texts[i]] for i in [0, 0, 2])
-            encode.assert_not_called()
-            first = next(documents)
-            encode.assert_called_once_with("abcd")
-            first[1] = SpecialToken.PAD
-            second, third = documents
-            self.assertEqual(second, third)
-            self.assertEqual(encode.call_args_list, [call("abcd")] * 3)
-        self.assertEqual(second, tokenizer.encode("abcd"))
+        texts = ["abcd", "a", "abcd"]
         reader = SampleReader(map(tokenizer.encode, texts), max_targets_per_sample=2)
         samples = reader.read_samples(12, split_to_fit=True)
         self.assertEqual([len(s) - 1 for s in samples], [2, 2, 1, 2, 2, 2, 1])
@@ -55,13 +43,18 @@ class DocumentPackingTest(unittest.TestCase):
                 ),
                 str(p),
             )
-            loaded, version = load_documents(p, source="weibo")
-        self.assertEqual(loaded["text"].to_pylist(), documents)
-        self.assertEqual(version, 1)
-        splits = split_documents(
-            loaded, RandomSplitConfig(type="random", validation_fraction=0.05, seed=42)
-        )
-        train, val = splits.training["weibo"], splits.validation["weibo"]
+            snapshot = lance.dataset(str(p))
+            splits = load_document_splits(
+                snapshot,
+                source="weibo",
+                config=RandomSplitConfig(
+                    type="random", validation_fraction=0.05, seed=42
+                ),
+            )
+            train, val = [
+                read_texts(snapshot, rows["weibo"].tolist()).to_pylist()
+                for rows in (splits.training, splits.validation)
+            ]
         self.assertFalse(set(train) & set(val))
         tokenizer = UnicodeBPE(list("abcdez甲乙"), [])
         expected = Counter(

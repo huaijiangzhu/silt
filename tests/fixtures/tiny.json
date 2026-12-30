@@ -18,16 +18,9 @@
     "validation_fraction": 0.05,
     "seed": 42
   },
-  "document_selection": {
-    "default": {
-      "type": "all"
-    },
-    "by_source": {}
-  },
   "token_mixture": {},
   "seeds": {
     "model": 42,
-    "data_loader": 42,
     "source_selection": 43,
     "document_order": 46
   },

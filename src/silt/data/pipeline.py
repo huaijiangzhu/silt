@@ -1,49 +1,62 @@
-"""Choose sampling and packing policies for one training run."""
+"""Choose sampling and packing policies for one pinned training run."""
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
-from functools import cached_property
-from itertools import chain, islice
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
+from types import TracebackType
+from typing import Self
 
-import torch
-from torch.utils.data import DataLoader
+import lance
 
-from silt.config import DuplicateDownsamplingConfig, TrainingConfig
-from silt.data.dataset import SampleReader, TokenizedDocuments
-from silt.data.packing import PackedBatch, build_next_token_batch
-from silt.data.sampler import (
-    ShuffledSampler,
-    TokenBudgetSampler,
-    derive_source_seed,
-    downsample_duplicates,
-)
+from silt.config import TrainingConfig
+from silt.data.documents import read_texts
+from silt.data.packing import PackedBatch, SampleReader, build_next_token_batch
+from silt.data.prefetch import BatchPrefetcher
+from silt.data.sampler import TokenBudgetSampler, derive_source_seed, shuffle_rows
 from silt.data.splits import DocumentSplits, load_document_splits
 from silt.tokenizers import Tokenizer, load_tokenizer
 
 
-def read_training_batches(
-    readers: Mapping[str, SampleReader], *, sampler: TokenBudgetSampler, steps: int
-) -> Iterator[PackedBatch]:
-    """Fill each budget with clean, independently shifted input and target pairs."""
-    for batch_index in range(steps):
-        token_budget_by_source = sampler.sample(batch_index)
-        samples_by_source = {
-            name: readers[name].read_samples(budget, split_to_fit=True)
-            for name, budget in token_budget_by_source.items()
-            if budget
-        }
-        yield build_next_token_batch(samples_by_source)
+class DataLoader:
+    """Yield ready-to-train batches and reuse the same workers for validation."""
 
+    def __init__(
+        self,
+        snapshot: lance.LanceDataset,
+        tokenizer: Tokenizer,
+        splits: DocumentSplits,
+        config: TrainingConfig,
+    ) -> None:
+        """Keep row indices and a fixed tokenizer. Each pass owns its cursors."""
+        self.snapshot = snapshot
+        self.version = snapshot.version
+        self.tokenizer = tokenizer
+        self.splits = splits
+        self.config = config.model_copy(deep=True)
+        self.prefetcher = (
+            BatchPrefetcher(
+                snapshot,
+                tokenizer,
+                workers=config.tokenization_workers,
+                documents_per_task=config.documents_per_tokenization_batch,
+                depth=config.prefetch_depth,
+            )
+            if config.prefetch_depth
+            else None
+        )
 
-@dataclass(frozen=True)
-class TrainingData:
-    """Keep the snapshot and the recipe for each pass, without training cursors."""
+    def __enter__(self) -> Self:
+        """Scope the pool to one training run."""
+        return self
 
-    tokenizer: Tokenizer
-    splits: DocumentSplits = field(repr=False)
-    version: int
-    config: TrainingConfig
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        """Release outstanding work on normal exit, cancellation or failure."""
+        if self.prefetcher:
+            self.prefetcher.close()
 
     @property
     def document_counts(self) -> dict[str, int]:
@@ -53,22 +66,24 @@ class TrainingData:
             "val": sum(map(len, self.splits.validation.values())),
         }
 
-    @cached_property
-    def document_samplers(self) -> dict[str, ShuffledSampler]:
-        """Compute duplicate retention probabilities once per training source."""
-        samplers = {}
-        selection = self.config.document_selection
-        for name, texts in self.splits.training.items():
-            policy = selection.by_source.get(name, selection.default)
-            seed = derive_source_seed(self.config.seeds.document_order, name)
-            select_indices = None
-            if isinstance(policy, DuplicateDownsamplingConfig):
-                select_indices = downsample_duplicates(texts, policy.exponent)
-            samplers[name] = ShuffledSampler(len(texts), seed, select_indices)
-        return samplers
+    def _read_documents(
+        self, rows: Iterable[int], *, source_size: int
+    ) -> Iterator[list[int]]:
+        """Read in draw order with one bounded tokenization buffer for this source."""
+        if self.prefetcher is None:
+            for row in rows:
+                text = read_texts(self.snapshot, [row])[0].as_py()
+                yield self.tokenizer.encode(text)
+            return
+        yield from self.prefetcher.encode_documents(rows, source_size=source_size)
 
-    def training_batches(self) -> Iterator[PackedBatch]:
-        """Give each source a fresh ordered reader and divide the worker budget once."""
+    def __iter__(self) -> Iterator[PackedBatch]:
+        """Begin an independent training pass at batch zero."""
+        batches = self._training_batches()
+        return self.prefetcher.batches(batches) if self.prefetcher else batches
+
+    def _training_batches(self) -> Iterator[PackedBatch]:
+        """Fill each source budget exactly, retaining any unfinished document."""
         config = self.config
         sources = self.splits.training
         sampler = TokenBudgetSampler(
@@ -76,69 +91,42 @@ class TrainingData:
             tokens_per_batch=config.tokens_per_batch,
             seed=config.seeds.source_selection,
         )
-        workers, extra = divmod(config.tokenization_workers, len(sources))
         readers = {}
-        for i, (name, texts) in enumerate(sources.items()):
-            documents = map(texts.__getitem__, self.document_samplers[name])
-            loader = self.create_tokenization_loader(
-                documents,
-                workers=workers + int(i < extra),
-                batch_size=min(len(texts), config.documents_per_tokenization_batch),
+        for name, rows in sources.items():
+            seed = derive_source_seed(config.seeds.document_order, name)
+            documents = self._read_documents(
+                shuffle_rows(rows, seed=seed),
+                source_size=len(rows),
             )
             readers[name] = SampleReader(
-                chain.from_iterable(loader),
-                max_targets_per_sample=config.max_targets_per_sample,
+                documents, max_targets_per_sample=config.max_targets_per_sample
             )
-        yield from read_training_batches(
-            readers, sampler=sampler, steps=config.training_steps
-        )
 
-    @cached_property
-    def validation_loader(self) -> DataLoader[list[list[int]]]:
-        """Reuse one ordered worker across all sources and evaluation passes."""
-        documents = list(chain.from_iterable(self.splits.validation.values()))
-        return self.create_tokenization_loader(
-            documents,
-            workers=1,
-            batch_size=self.config.documents_per_tokenization_batch,
-            persistent=True,
-        )
+        for batch_index in range(config.training_steps):
+            token_budget_by_source = sampler.sample(batch_index)
+            samples_by_source = {
+                name: readers[name].read_samples(budget, split_to_fit=True)
+                for name, budget in token_budget_by_source.items()
+                if budget
+            }
+            yield build_next_token_batch(samples_by_source)
 
     def validation_batches(self) -> Iterator[tuple[str, PackedBatch]]:
-        """Keep each source's final partial batch and never split a sample to fill it."""
-        documents = chain.from_iterable(self.validation_loader)
-        for name, texts in self.splits.validation.items():
+        """Run a fresh finite pass without advancing the training readers."""
+        batches = self._validation_batches()
+        return self.prefetcher.batches(batches) if self.prefetcher else batches
+
+    def _validation_batches(self) -> Iterator[tuple[str, PackedBatch]]:
+        """Keep whole samples per source, including the final partial batch."""
+        for name, rows in self.splits.validation.items():
+            documents = self._read_documents(map(int, rows), source_size=len(rows))
             reader = SampleReader(
-                islice(documents, len(texts)),
-                max_targets_per_sample=self.config.model.context_length,
+                documents, max_targets_per_sample=self.config.model.context_length
             )
             while samples := reader.read_samples(
                 self.config.tokens_per_batch, split_to_fit=False
             ):
                 yield name, build_next_token_batch({name: samples})
-
-    def create_tokenization_loader(
-        self,
-        documents: Iterable[str],
-        *,
-        workers: int,
-        batch_size: int,
-        persistent: bool = False,
-    ) -> DataLoader[list[list[int]]]:
-        """Dispatch raw texts in order. Preserve variable-length ID lists for packing."""
-        depth = self.config.prefetch_depth
-        workers = workers if depth else 0
-        return DataLoader(
-            TokenizedDocuments(self.tokenizer),
-            sampler=documents,
-            batch_size=batch_size if workers else 1,
-            collate_fn=list,
-            num_workers=workers,
-            prefetch_factor=depth if workers else None,
-            multiprocessing_context="spawn" if workers else None,
-            persistent_workers=persistent and workers > 0,
-            generator=torch.Generator().manual_seed(self.config.seeds.data_loader),
-        )
 
 
 def load_training_data(
@@ -147,10 +135,9 @@ def load_training_data(
     source: str | Sequence[str],
     version: int | None,
     config: TrainingConfig,
-) -> TrainingData:
-    """Pin the tokenizer, snapshot and settings before constructing any iterators."""
+) -> DataLoader:
+    """Pin both the tokenizer and the snapshot before constructing any iterators."""
     tokenizer = load_tokenizer(config.tokenizer / "tokenizer.json")
-    splits, version = load_document_splits(
-        path, source=source, version=version, config=config.split
-    )
-    return TrainingData(tokenizer, splits, version, config.model_copy(deep=True))
+    snapshot = lance.dataset(str(path), version=version)
+    splits = load_document_splits(snapshot, source=source, config=config.split)
+    return DataLoader(snapshot, tokenizer, splits, config)

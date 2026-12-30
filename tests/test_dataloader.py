@@ -9,10 +9,8 @@ from silt.data import (
     TokenBudgetSampler,
     build_next_token_batch,
 )
-from silt.data.pipeline import TrainingData
-from silt.data.splits import DocumentSplits
 from silt.tokenizers import SpecialToken, UnicodeBPE
-from tests import TINY_CONFIG_PATH, make_test_batch
+from tests import TINY_CONFIG_PATH, make_test_batch, make_test_loader
 
 
 class DataLoaderTest(unittest.TestCase):
@@ -35,10 +33,9 @@ class DataLoaderTest(unittest.TestCase):
         tokens = UnicodeBPE(["a"], [])
         config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
         config.prefetch_depth = 0
-        splits = DocumentSplits(training={"a": ["a"]}, validation={})
-        data = TrainingData(tokens, splits, 1, config)
+        data = make_test_loader(self, tokens, config, training={"a": ["a"]})
         with patch("torch.tensor", wraps=torch.tensor) as create:
-            batch = next(data.training_batches())
+            batch = next(iter(data))
         self.assertEqual(batch.num_targets, config.tokens_per_batch)
         self.assertEqual(len(batch.sample_offsets), 1 + config.tokens_per_batch // 2)
         self.assertEqual(create.call_count, 3)
@@ -51,17 +48,16 @@ class DataLoaderTest(unittest.TestCase):
         config.max_training_tokens = 16
         texts = {"b": "abcdefghijklmnop", "a": "ponmlkjihgfedcba"}
         tokenizer = UnicodeBPE(list(texts["b"]), [])
-        splits = DocumentSplits(
-            training={k: [v] for k, v in texts.items()}, validation={}
+        data = make_test_loader(
+            self, tokenizer, config, training={k: [v] for k, v in texts.items()}
         )
-        data = TrainingData(tokenizer, splits, 1, config)
         sampler = TokenBudgetSampler(
             {"a": 1, "b": 1}, tokens_per_batch=1, seed=config.seeds.source_selection
         )
         encoded = {k: tokenizer.encode(v) for k, v in texts.items()}
         positions = dict.fromkeys(texts, 0)
         with patch.object(tokenizer, "encode", wraps=tokenizer.encode) as encode:
-            for i, batch in enumerate(data.training_batches()):
+            for i, batch in enumerate(data):
                 name = next(k for k, n in sampler.sample(i).items() if n)
                 self.assertEqual(batch.tokens_by_source, {name: 1})
                 offset = positions[name]
@@ -80,9 +76,13 @@ class DataLoaderTest(unittest.TestCase):
         config.model.context_length = 256
         config.tokens_per_batch = 512
         config.prefetch_depth = 0
-        splits = DocumentSplits(training={"a": ["x" * 249, "y" * 99]}, validation={})
-        data = TrainingData(UnicodeBPE(["x", "y"], []), splits, 1, config)
-        batch = next(data.training_batches())
+        data = make_test_loader(
+            self,
+            UnicodeBPE(["x", "y"], []),
+            config,
+            training={"a": ["x" * 249, "y" * 99]},
+        )
+        batch = next(iter(data))
         self.assertEqual(sorted(batch.sample_offsets.diff()[:2].tolist()), [100, 250])
         self.assertEqual(batch.num_targets, 512)
 
@@ -98,10 +98,12 @@ class DataLoaderTest(unittest.TestCase):
         config.prefetch_depth = 0
         config.tokens_per_batch = 5
         config.model.context_length = 4
-        splits = DocumentSplits(
-            training={}, validation={"test": ["ab", "c", "de", "fgh"]}
+        data = make_test_loader(
+            self,
+            UnicodeBPE(list("abcdefgh"), []),
+            config,
+            validation={"test": ["ab", "c", "de", "fgh"]},
         )
-        data = TrainingData(UnicodeBPE(list("abcdefgh"), []), splits, 1, config)
         for _ in range(2):
             self.assertEqual(
                 [b.num_targets for _, b in data.validation_batches()], [5, 3, 4]
@@ -114,8 +116,9 @@ class DataLoaderTest(unittest.TestCase):
         config.prefetch_depth = 0
         config.tokens_per_batch = 1
         config.model.context_length = 4
-        splits = DocumentSplits(training={}, validation={"test": ["abc", "def"]})
-        data = TrainingData(tokenizer, splits, 1, config)
+        data = make_test_loader(
+            self, tokenizer, config, validation={"test": ["abc", "def"]}
+        )
         first = data.validation_batches()
         second = data.validation_batches()
         for text in ("abc", "def"):

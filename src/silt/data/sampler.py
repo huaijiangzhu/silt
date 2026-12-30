@@ -1,13 +1,9 @@
-"""Sample document indices by draw position and source token counts by batch index."""
+"""Sample snapshot rows by draw position and source token counts by batch index."""
 
-from collections import Counter
-from collections.abc import Callable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterator, Mapping
 from itertools import repeat
 
 import numpy as np
-import torch
-from torch.utils.data import Sampler
 
 
 def derive_source_seed(seed: int, source: str) -> int:
@@ -16,87 +12,23 @@ def derive_source_seed(seed: int, source: str) -> int:
     return int(key.generate_state(1, dtype=np.uint64)[0])
 
 
-@dataclass(frozen=True)
-class BernoulliSelection:
-    """Independently retain rows, drawing one by weight if none survived."""
+def shuffle_rows(rows: np.ndarray, *, seed: int, start: int = 0) -> Iterator[int]:
+    """Yield snapshot row positions in repeatable random order, starting at a draw."""
+    if start < 0 or not len(rows):
+        raise ValueError("Expected a nonnegative draw and a nonempty source")
+    if len(rows) == 1:
+        yield from repeat(int(rows[0]))
+        return
 
-    probabilities: np.ndarray = field(repr=False)
-
-    def __call__(self, rng: np.random.Generator) -> np.ndarray:
-        """Return indices relative to the original source."""
-        p = self.probabilities
-        selected = np.flatnonzero(rng.random(len(p)) < p)
-        if not selected.size:
-            selected = rng.choice(len(p), size=1, p=p / p.sum())
-        return selected
-
-
-def downsample_duplicates(
-    texts: Sequence[str], exponent: float
-) -> BernoulliSelection | None:
-    """Compute retention probabilities once. Unique rows can use a plain shuffle."""
-    counts = Counter(texts)
-    if len(counts) == len(texts):
-        return None
-    probabilities = np.fromiter(
-        (counts[text] ** -exponent for text in texts),
-        dtype=np.float64,
-        count=len(texts),
-    )
-    return BernoulliSelection(probabilities)
-
-
-@dataclass(frozen=True)
-class ShuffledSampler(Sampler[int]):
-    """An infinite stream of row indices. Positions count retained documents."""
-
-    size: int
-    seed: int
-    select_indices: Callable[[np.random.Generator], np.ndarray] | None = None
-
-    def __post_init__(self) -> None:
-        """An infinite stream needs at least one row."""
-        if self.size <= 0:
-            raise ValueError("Cannot sample an empty source")
-
-    def __iter__(self) -> Iterator[int]:
-        """Start an independent stream at the first draw."""
-        return self.iter_from(0)
-
-    def iter_from(self, start: int) -> Iterator[int]:
-        """Seed each permutation by its first draw. Skip whole permutations when possible."""
-        if start < 0:
-            raise ValueError("start must be nonnegative")
-        if self.size == 1 and self.select_indices is None:
-            yield from repeat(0)
-            return
-        # Filtered permutations have variable lengths. On seek, reconstruct
-        # their lengths without shuffling, reading text or tokenizing.
-        first = start - start % self.size if self.select_indices is None else 0
-        while True:
-            rng = np.random.default_rng(
-                np.random.SeedSequence(self.seed, spawn_key=(first,))
-            )
-            if self.select_indices is None:
-                indices = rng.permutation(self.size)
-            else:
-                selected = self.select_indices(rng)
-                if not len(selected):
-                    raise ValueError("Expected a nonempty selection")
-                if first + len(selected) <= start:
-                    first += len(selected)
-                    continue
-                indices = rng.permutation(selected)
-            offset = max(0, start - first)
-            yield from map(int, indices[offset:])
-            first += len(indices)
-
-    def sample(self, start: int, count: int) -> torch.Tensor:
-        """Read exactly count consecutive row indices without advancing any iterator."""
-        if start < 0 or count < 0:
-            raise ValueError("start and count must be nonnegative")
-        indices = np.fromiter(self.iter_from(start), dtype=np.int64, count=count)
-        return torch.from_numpy(indices)
+    offset = start % len(rows)
+    first_draw = start - offset
+    while True:
+        rng = np.random.default_rng(
+            np.random.SeedSequence(seed, spawn_key=(first_draw,))
+        )
+        yield from map(int, rng.permutation(rows)[offset:])
+        first_draw += len(rows)
+        offset = 0
 
 
 class TokenBudgetSampler:

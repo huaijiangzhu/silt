@@ -29,18 +29,21 @@ texts across sources with the split seed, rounding down with a minimum of one.
 A lone distinct candidate stays in training if published validation exists.
 Reject empty training or validation sets. Test rows never reach evaluation.
 
-Only `silt-train-tokenizer` fits Unicode BPE, using the resulting training texts.
-`TokenizedDocuments` encodes complete documents lazily, including BOS and
-EOS. A repeated draw encodes the document again.
+Assign logical row positions before filtering by source. Lance `take` uses
+the zero-based position among live rows of the pinned version. Store these
+positions in `DocumentSplits`. Exact matching requires a scan of the selected
+texts in chunks. Random holdouts also need the distinct candidate texts until
+the draw is complete. Keep only the row indices for model training.
+
+Only `silt-train-tokenizer` fits Unicode BPE. Model training encodes a complete
+document with BOS and EOS each time it is drawn.
 
 ## Shared loading pipeline
 
-Choose split-specific policies in `pipeline.py`. Keep sampling, packing
-and collation independent of the split. The main process draws row indices
-and passes the corresponding strings as keys to `TokenizedDocuments`.
-Workers hold the tokenizer and receive only the selected texts. Keep
-DataLoader results in submission order and use `collate_fn=list` to retain
-variable-length ID lists.
+Use `with load_training_data(...) as loader` for the lifetime of a run.
+Iterate `loader` for training and `loader.validation_batches()` for each
+evaluation pass. Choose split-specific policies in `pipeline.py`. Keep
+sampling, packing and collation independent of the split.
 
 Give each source a fresh `SampleReader` per pass. Its cursor tracks the
 first unconsumed pair, including across tokenization batches. A zero token
@@ -69,13 +72,10 @@ each source. Cut a document only at its source's budget boundary or the
 per-sample limit. Each source keeps its own cursor. Inspect cumulative
 `tokens_by_source` in run metrics for realized shares before diffusion masking.
 
-`ShuffledSampler.sample(start, count)` addresses retained document draws
-within one source. Each permutation is seeded by its first draw. With `all`,
-jump directly to the containing permutation. With duplicate downsampling,
-compute each row's keep probability `frequency ** -exponent` once per source.
-Resample independently for each permutation. If no rows survive, draw one
-by weight. Seeking reconstructs preceding selection lengths without shuffling
-or reading the preceding documents. Sequential training keeps a live iterator.
+`shuffle_rows(rows, seed=..., start=...)` addresses document draws
+within one source. Each permutation visits every row once, preserving
+duplicate frequency. Its first draw determines its seed so a reader can
+jump straight to the permutation containing `start`.
 
 Pin source names, snapshot, split, settings and library versions to replay a
 run. To resume mid-document, a future checkpoint would also need the document
@@ -83,23 +83,23 @@ draw and token offset per source at the last consumed batch, excluding prefetch.
 
 ## CPU prefetch
 
-Divide the training worker budget across sources. Each source has an
-independent loader so slow consumption of one source cannot accumulate an
-unbounded backlog of tokenized documents. Iterate the sampler only in the
-parent, and keep the static duplicate retention probabilities there.
+One process pool serves all active sources and both splits. Each worker opens
+the pinned version once and reads the `text` column for a batch of row numbers.
+Return separate token ID lists in draw order. Each source has its own bounded
+queue of futures. Only consumption submits another request, so a full buffer
+leaves workers available to other sources.
 
-Limit each training task to the smaller of the source's row count and
-`documents_per_tokenization_batch`. This keeps tiny sources from repeating
-many times inside one task. A model update consumes `tokens_per_batch`
-targets across sources. Stop after `training_steps` updates and count only
-consumed targets. Discard any prefetched remainder.
+A single background thread owns the readers and packs upcoming batches.
+Limit the number of outstanding batches to `prefetch_depth`. Pausing training
+for validation must release the packing thread once the queue fills.
+Stop the packing thread before shutting down the process pool. A depth of
+zero runs both stages on demand in the caller.
 
 ## Validation
 
-Read validation texts in source order through one shared loader. Bound each
-reader by that source's row count, even when one tokenization task spans
-sources. Keep each model batch within a single source for metrics. Reuse
-the validation worker between evaluations and finish one pass before the next.
+Read held-out rows in snapshot order within each source. Keep each model
+batch within one source for metrics. Every evaluation starts a new pass
+with independent readers and reuses the training pool.
 
 With `split_to_fit=False`, defer a whole sample if it would overflow a
 nonempty batch. Keep the final partial batch. If the training budget is
@@ -109,6 +109,5 @@ Include every target, including EOS, in the NLL.
 
 ## Training batches
 
-The training process owns the source readers, budget sampler and step
-count. Pass clean `PackedBatch` values to the objective. Changing the noise
-seed must leave every field of the clean batch unchanged.
+Count only consumed batches toward `training_steps`. Pass clean `PackedBatch`
+values to the objective. Changing the noise seed must leave every field of the clean batch unchanged.

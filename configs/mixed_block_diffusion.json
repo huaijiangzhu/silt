@@ -27,20 +27,12 @@
       "seed": 42
     }
   },
-  "document_selection": {
-    "default": {
-      "type": "downsample_duplicates",
-      "exponent": 0.5
-    },
-    "by_source": {}
-  },
   "token_mixture": {
     "wechat": 0.3,
     "weibo": 0.7
   },
   "seeds": {
     "model": 42,
-    "data_loader": 42,
     "source_selection": 43,
     "document_order": 46
   },
