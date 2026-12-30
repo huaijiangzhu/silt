@@ -1,7 +1,9 @@
 """Build FlexAttention masks for packed training and validation.
 
-FlexAttention passes integer indices into the packed stream to each predicate.
-Returning True lets the query attend to the key. All heads share the same mask.
+Each callback returns the boolean entry mask[query_index, key_index] for
+two positions in the packed stream. True lets the query attend to the key.
+FlexAttention supplies batch and head indices even though we pack all
+samples into one stream and share the mask across heads.
 """
 
 import torch
@@ -24,7 +26,7 @@ def build_next_token_positions_and_attention_mask(
     sample_starts = offsets[:-1].repeat_interleave(offsets.diff(), output_size=length)
     position_ids = torch.arange(length, device=offsets.device) - sample_starts
 
-    def allows_attention_to_sample_prefix(
+    def compute_attention_mask_entry(
         _batch_index: torch.Tensor,
         _head_index: torch.Tensor,
         query_index: torch.Tensor,
@@ -34,7 +36,7 @@ def build_next_token_positions_and_attention_mask(
         return (sample_start <= key_index) & (key_index <= query_index)
 
     attention_mask = compiled_create_block_mask(
-        allows_attention_to_sample_prefix,
+        compute_attention_mask_entry,
         B=1,
         H=1,
         Q_LEN=length,
@@ -48,7 +50,7 @@ def build_block_denoising_attention_mask(visible_ranges: torch.Tensor) -> BlockM
     """Allow the clean prefix and the query block, including all visible peers."""
     prefix_start, prefix_end, block_start, block_end = visible_ranges.unbind()
 
-    def allows_attention_to_prefix_or_current_block(
+    def compute_attention_mask_entry(
         _batch_index: torch.Tensor,
         _head_index: torch.Tensor,
         query_index: torch.Tensor,
@@ -64,7 +66,7 @@ def build_block_denoising_attention_mask(visible_ranges: torch.Tensor) -> BlockM
 
     length = visible_ranges.size(1)
     return compiled_create_block_mask(
-        allows_attention_to_prefix_or_current_block,
+        compute_attention_mask_entry,
         B=1,
         H=1,
         Q_LEN=length,
