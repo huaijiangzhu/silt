@@ -18,7 +18,12 @@ across partitions. For example, select all three partitions of LCCC-base with
 
 ## Split and vocabulary
 
-`documents.py` reads one pinned Lance snapshot. Require the `source_split`
+A snapshot is the table as it existed at one Lance version. Select the
+version once when opening the dataset. Use that version for the split and
+for every subsequent document read. The same logical row number can refer
+to different documents across versions.
+
+`documents.py` selects rows and reads texts. Require the `source_split`
 column even when every value is null. Migrate legacy split labels embedded
 in source names before training on those snapshots.
 
@@ -29,30 +34,51 @@ texts across sources with the split seed, rounding down with a minimum of one.
 A lone distinct candidate stays in training if published validation exists.
 Reject empty training or validation sets. Test rows never reach evaluation.
 
-Only `silt-train-tokenizer` fits Unicode BPE, using the resulting training texts.
-`tokenize_documents` encodes complete documents lazily, including BOS and
-EOS. A repeated draw encodes the document again.
+Assign logical row positions before filtering by source. Lance `take` uses
+the zero-based position among live rows of the pinned version. Store these
+positions in `DocumentSplits`. Exact matching requires a scan of the selected
+texts in chunks. Random holdouts also need the distinct candidate texts until
+the draw is complete. Keep only the row indices for model training.
 
-## Shared loading pipeline
+Only `silt-train-tokenizer` fits Unicode BPE. Model training encodes a complete
+document with BOS and EOS each time it is drawn.
 
-Choose the split-specific policies in `pipeline.py`. Keep sampling, packing,
-and collation independent of the split. `PackedDataset` is the only
-PyTorch dataset. Pair each source's rows with a restartable index sampler.
-Inside `__iter__`, map indices to text, tokenize lazily and create a fresh
-`SampleReader` per source. Each reader retains the unfinished document
-between requests. A zero budget must never advance the reader.
+## Loading and batching
+
+Use `with load_training_data(...) as loader` for the lifetime of a run.
+Iterate `loader` for training and `loader.validation_batches()` for each
+evaluation pass. `dataloader.py` selects the row order and sample limits
+for each pass and manages the lifetime of the tokenization pool and batch
+prefetcher. Keep sampling and packing independent of the split.
+
+Keep the state of each pass in `batch_iterators.py`. Each call to
+`iter(loader)` creates a `TrainingBatchIterator` at batch zero
+with a fresh `SampleReader` for each source. Each reader tracks the first
+unconsumed pair, including across tokenization batches. Check the entire
+allocation before advancing any reader. Skip sources with zero budget.
+Worker count and prefetch depth must preserve the samples, the order of
+draws and the model RNG.
 
 Each sample holds one conditioning token followed by its targets. At a cut,
 carry the last target into the next sample as input. Never insert BOS or EOS
 at a cut. `build_next_token_batch` shifts the samples from all selected
-sources independently, then concatenates the inputs and labels once.
+sources independently, then creates the input, target and offset tensors
+once per model batch.
 `PackedBatch` contains those flat token arrays, per-source target counts
 and `sample_offsets` including the exclusive end. Leave positions within
 samples and attention rules to the [training objectives](../objectives/AGENTS.md).
 
 ## Positional sampling
 
-`TokenBudgetSampler.sample(batch_index)` sorts the selected sources by name
+Pass a function or bound method as `sample_token_budget` to `load_training_data`
+or `DataLoader` to customize the training mixture. It receives a zero-based
+batch index and returns a mapping from training sources to nonnegative
+integer target counts totaling `tokens_per_batch`. Omitted sources get zero.
+The packing thread can call it ahead of training, and every new iterator
+starts at zero. Keep the result deterministic by index. Validation bypasses
+this policy.
+
+By default, `TokenBudgetSampler` sorts the selected sources by name
 and normalizes their relative weights. Draw the counts for a complete batch
 with one multinomial draw over `tokens_per_batch` targets. Seed each draw
 with the source selection seed and the zero-based batch index. The allocation
@@ -63,13 +89,10 @@ each source. Cut a document only at its source's budget boundary or the
 per-sample limit. Each source keeps its own cursor. Inspect cumulative
 `tokens_by_source` in run metrics for realized shares before diffusion masking.
 
-`ShuffledSampler.sample(start, count)` addresses retained document draws
-within one source. Each permutation is seeded by its first draw. With `all`,
-jump directly to the containing permutation. With duplicate downsampling,
-compute each row's keep probability `frequency ** -exponent` once per source.
-Resample independently for each permutation. If no rows survive, draw one
-by weight. Seeking reconstructs preceding selection lengths without shuffling
-or reading the preceding documents. Sequential training keeps a live iterator.
+`shuffle_rows(rows, seed=..., start=...)` addresses document draws
+within one source. Each permutation visits every row once, preserving
+duplicate frequency. Its first draw determines its seed so a reader can
+jump straight to the permutation containing `start`.
 
 Pin source names, snapshot, split, settings and library versions to replay a
 run. To resume mid-document, a future checkpoint would also need the document
@@ -77,20 +100,29 @@ draw and token offset per source at the last consumed batch, excluding prefetch.
 
 ## CPU prefetch
 
-Use `DataLoader(batch_size=None)` because each item is a complete batch.
-Use one PyTorch worker per loader when prefetching. Additional workers would
-duplicate the ordered stream without explicit sharding. Cache the static
-selection probabilities in the training dataset. Keep loader seeds independent
-of the model RNG. Prefetch clean CPU batches for both training and validation.
+In `parallel_tokenization.py`, one `TokenizationPool` serves all active sources
+and both splits. Each worker opens the pinned version once and reads `text`
+for a batch of row numbers.
+Return separate token ID lists in draw order. Each source has its own bounded
+queue of futures. Only consumption submits another request, so a full buffer
+leaves workers available to other sources.
 
-Training produces exactly `training_steps` batches so prefetching cannot
-advance past the final update. Count only consumed targets toward the budget.
+In `batch_prefetch.py`, the `BatchPrefetcher` gives each active pass its
+own `BatchProducer` when prefetch is enabled.
+Only its thread advances the underlying iterator. Wait for space in the
+bounded queue before requesting the next batch so `prefetch_depth` also
+counts work in progress. Training can pause with its queue full while
+validation runs on its own thread. Deliver completed batches in order
+before propagating a producer error. Wake and join all producers before
+shutting down the shared process pool. A depth of zero runs both stages
+on demand in the caller.
 
 ## Validation
 
-Use `range(len(texts))` per source. Read every source to completion in the
-supplied order. Keep each batch within a single source for metrics. Reuse
-the validation worker between evaluations and finish one pass before the next.
+`ValidationBatchIterator` reads held-out rows in snapshot order within each
+source. Finish one source before requesting documents from the next. Keep
+each model batch within one source for metrics. Every evaluation starts a
+new pass with independent readers and reuses the training pool.
 
 With `split_to_fit=False`, defer a whole sample if it would overflow a
 nonempty batch. Keep the final partial batch. If the training budget is
@@ -100,8 +132,5 @@ Include every target, including EOS, in the NLL.
 
 ## Training batches
 
-Both readers yield only `PackedBatch`. Use the supplied limit on targets
-per sample. Keep all objective-specific transformations in the training
-process. The worker only needs the source readers, budget sampler and step
-count for a training pass. Changing the noise seed must leave every field
-of the clean batch unchanged.
+Count only consumed batches toward `training_steps`. Pass clean `PackedBatch`
+values to the objective. Changing the noise seed must leave every field of the clean batch unchanged.

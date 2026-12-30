@@ -17,6 +17,10 @@ The output directory must be new. Keep it private. It contains the following fil
 
 ## Equal source weighting
 
+Read each source twice in bounded chunks from the same snapshot. The first pass
+counts graphemes and the second learns merge pairs. Each source must support
+both passes.
+
 Give each source with training data the same total weight. Count graphemes after
 the split, including duplicates. For each source, divide a grapheme or pair's
 occurrence count by that source's original training grapheme count. Sum across
@@ -25,8 +29,7 @@ merges shorten runs. Require at least two actual occurrences for a merge.
 
 For example, a pair occurring 10 times in 100 graphemes contributes the same
 score as one occurring 100 times in 1,000 graphemes. The vocabulary is shared
-across sources. The model mixture and frequency downsampling apply only to
-model training.
+across sources. The token mixture applies only to model training.
 
 To reproduce the same holdout, pin the same snapshot, source selection and
 split policy in both commands. When reusing a tokenizer across datasets or splits, check for

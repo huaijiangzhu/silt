@@ -5,10 +5,10 @@ from tempfile import TemporaryDirectory
 import lance
 import pyarrow as pa
 
-from silt.data.documents import load_documents
+from silt.data.documents import select_document_rows
 
 
-class CorpusTest(unittest.TestCase):
+class DocumentRowsTest(unittest.TestCase):
     """Check source selection and snapshot pinning."""
 
     def test_source_selection(self) -> None:
@@ -36,16 +36,14 @@ class CorpusTest(unittest.TestCase):
                 str(path),
                 mode="append",
             )
-            rows, version = load_documents(path, source=["b", "a"])
-            self.assertEqual(version, 2)
-            self.assertEqual(rows["text"].to_pylist(), ["x", "y", "x", "w"])
+            rows = select_document_rows(lance.dataset(str(path)), ["b", "a"])
+            self.assertEqual(rows["row_index"].to_pylist(), [0, 1, 3, 4])
             self.assertEqual(rows["source_split"].null_count, 4)
-            rows, version = load_documents(path, source=["all"], version=1)
-            self.assertEqual(version, 1)
-            self.assertEqual(rows["text"].to_pylist(), ["x", "y", "z", "x"])
+            rows = select_document_rows(lance.dataset(str(path), version=1), ["all"])
+            self.assertEqual(rows["row_index"].to_pylist(), [0, 1, 2, 3])
             for invalid in ([], ["a", "all"], ["a", "missing"]):
                 with self.assertRaises(ValueError):
-                    load_documents(path, source=invalid)
+                    select_document_rows(lance.dataset(str(path)), source=invalid)
 
     def test_missing_source_split(self) -> None:
         """Never infer that unlabeled legacy partitions are safe for training."""
@@ -56,7 +54,7 @@ class CorpusTest(unittest.TestCase):
                 str(path),
             )
             with self.assertRaisesRegex(ValueError, "source_split"):
-                load_documents(path, source="all")
+                select_document_rows(lance.dataset(str(path)), source="all")
 
     def test_unknown_source_split(self) -> None:
         """A misspelled split label must not leak rows into training."""
@@ -67,4 +65,4 @@ class CorpusTest(unittest.TestCase):
                 str(path),
             )
             with self.assertRaisesRegex(ValueError, "vald"):
-                load_documents(path, source="x")
+                select_document_rows(lance.dataset(str(path)), source="x")

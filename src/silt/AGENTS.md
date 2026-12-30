@@ -48,7 +48,9 @@ project root.
 ## Training and validation
 
 Construct one `LanguageModel`. Wrap it in the selected objective for training.
-Optimize and clip the objective's parameters, which include the shared model.
+Clip the gradients of all objective parameters, including the shared model.
+Use fused AdamW for both objectives on CUDA. Apply weight decay only to
+parameters with two or more dimensions.
 Give the objective a clean CPU `PackedBatch` and its zero-based batch index.
 Keep that index independent of worker prefetch and validation passes.
 Each objective transfers the tensors it needs to the model device.

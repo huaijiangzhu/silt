@@ -13,7 +13,7 @@ import torch
 
 from silt.checkpoint import CheckpointManager
 from silt.config import MaskedBlockDenoisingConfig, TrainingConfig
-from silt.data.pipeline import TrainingData, load_training_data
+from silt.data.dataloader import DataLoader, load_training_data
 from silt.models import LanguageModel
 from silt.objectives import MaskedBlockDenoising, NextTokenPrediction
 
@@ -21,13 +21,13 @@ from silt.objectives import MaskedBlockDenoising, NextTokenPrediction
 @torch.no_grad()
 def evaluate(
     model: LanguageModel,
-    data: TrainingData,
+    loader: DataLoader,
 ) -> tuple[float, dict[str, float]]:
     """Return token-weighted autoregressive NLL overall and per source."""
     score = NextTokenPrediction(model).eval()
     total, count = 0.0, 0
     by_source = {}
-    for source, batches in groupby(data.validation_batches(), key=itemgetter(0)):
+    for source, batches in groupby(loader.validation_batches(), key=itemgetter(0)):
         subtotal = torch.zeros((), device="cuda", dtype=torch.float64)
         size = 0
         for _, batch in batches:
@@ -65,10 +65,16 @@ def train(args: argparse.Namespace) -> None:
     if config.precision != "bf16":
         raise ValueError("Packed training requires a bf16 preset.")
     torch.cuda.reset_peak_memory_stats()
-    data = load_training_data(
+    with load_training_data(
         args.data, source=args.source, version=args.version, config=config
-    )
-    tokenizer = data.tokenizer
+    ) as loader:
+        train_model(args, loader)
+
+
+def train_model(args: argparse.Namespace, loader: DataLoader) -> None:
+    """Train, validate and verify the best weights using one shared loader."""
+    config = loader.config
+    tokenizer = loader.tokenizer
     model = LanguageModel(config.model, vocab_size=tokenizer.vocab_size)
     objective = (
         MaskedBlockDenoising(model, config.objective)
@@ -81,14 +87,14 @@ def train(args: argparse.Namespace) -> None:
         config,
         tokenizer,
         metadata={
-            "version": data.version,
-            "documents": data.document_counts,
+            "version": loader.version,
+            "documents": loader.document_counts,
             "params": params,
             "training_params": sum(p.numel() for p in objective.parameters()),
             "args": vars(args),
         },
     )
-    print("cuda", params, "parameters", data.document_counts, flush=True)
+    print("cuda", params, "parameters", loader.document_counts, flush=True)
     optimizer = torch.optim.AdamW(
         [
             {
@@ -102,6 +108,7 @@ def train(args: argparse.Namespace) -> None:
         ],
         lr=config.learning_rate,
         betas=config.betas,
+        fused=True,
     )
     best = float("inf")
     tokens_seen = 0
@@ -110,7 +117,7 @@ def train(args: argparse.Namespace) -> None:
     start = interval_start = time.monotonic()
     total = torch.zeros((), device="cuda")
     count = 0
-    for batch_index, batch in enumerate(data.training_batches()):
+    for batch_index, batch in enumerate(loader):
         step = batch_index + 1
         n = batch.num_targets
         tokens_seen += n
@@ -132,7 +139,7 @@ def train(args: argparse.Namespace) -> None:
             train_loss = total.item() / count
             elapsed = time.monotonic() - interval_start
             with torch.autocast("cuda", dtype=torch.bfloat16):
-                val, by_source = evaluate(model, data)
+                val, by_source = evaluate(model, loader)
             record = {
                 "step": step,
                 "objective": config.objective.type,
@@ -162,7 +169,7 @@ def train(args: argparse.Namespace) -> None:
     checkpoints.save_model(model, name="last", step=step)
     restored = checkpoints.load_model()
     with torch.autocast("cuda", dtype=torch.bfloat16):
-        score, _ = evaluate(restored.cuda(), data)
+        score, _ = evaluate(restored.cuda(), loader)
     if not math.isclose(best, score, rel_tol=1e-4):
         raise RuntimeError("Validation loss changed on reload")
     print("Reload verified", score, flush=True)

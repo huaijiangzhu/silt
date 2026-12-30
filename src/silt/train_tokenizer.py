@@ -3,11 +3,31 @@
 import argparse
 import json
 import os
+from collections.abc import Iterator
+from dataclasses import dataclass
+from itertools import batched
 from pathlib import Path
 
+import lance
+import numpy as np
+
 from silt.config import TokenizerTrainingConfig
+from silt.data.documents import DOCUMENT_SCAN_BATCH_SIZE, read_texts
 from silt.data.splits import load_document_splits
 from silt.tokenizers import fit_tokenizer, save_tokenizer
+
+
+@dataclass(frozen=True)
+class TrainingTexts:
+    """Reread one source for BPE's separate alphabet and merge passes."""
+
+    snapshot: lance.LanceDataset
+    rows: np.ndarray
+
+    def __iter__(self) -> Iterator[str]:
+        """Limit the raw strings retained by each pass to one Lance read."""
+        for group in batched(map(int, self.rows), DOCUMENT_SCAN_BATCH_SIZE):
+            yield from read_texts(self.snapshot, group).to_pylist()
 
 
 def train_tokenizer(
@@ -21,14 +41,16 @@ def train_tokenizer(
     """Fit only training texts and record how to reproduce the vocabulary."""
     if out.exists():
         raise FileExistsError(out)
-    splits, version = load_document_splits(
-        data, source=source, version=version, config=config.split
-    )
-    tokenizer = fit_tokenizer(config.tokenizer, splits.training)
+    snapshot = lance.dataset(str(data), version=version)
+    splits = load_document_splits(snapshot, source=source, config=config.split)
+    texts = {
+        name: TrainingTexts(snapshot, rows) for name, rows in splits.training.items()
+    }
+    tokenizer = fit_tokenizer(config.tokenizer, texts)
     counts = {name: len(group) for name, group in splits.training.items()}
     metadata = {
         "data": str(data),
-        "version": version,
+        "version": snapshot.version,
         "source": source,
         "training_documents": counts,
         "source_weights": {name: 1 / len(counts) for name in counts},

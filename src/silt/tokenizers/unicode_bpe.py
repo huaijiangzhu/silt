@@ -88,7 +88,7 @@ def _merge(word: Word, pair: Pair, token: int) -> Word:
 
 
 def _count_graphemes(
-    texts_by_source: Mapping[str, Sequence[str]],
+    texts_by_source: Mapping[str, Iterable[str]],
 ) -> tuple[Counter[str], dict[str, int]]:
     """Weight each occurrence by the inverse grapheme count of its source."""
     by_source = {
@@ -110,7 +110,7 @@ def _count_graphemes(
 
 
 def _learn_merges(
-    texts_by_source: Mapping[str, Sequence[str]],
+    texts_by_source: Mapping[str, Iterable[str]],
     weights: Mapping[str, int],
     alphabet: dict[str, int],
     limit: int,
@@ -181,13 +181,15 @@ class UnicodeBPE:
     @classmethod
     def fit(
         cls,
-        texts_by_source: Mapping[str, Sequence[str]],
+        texts_by_source: Mapping[str, Iterable[str]],
         *,
         vocab_size: int,
         character_coverage: float,
         preserve_emoji: bool = False,
     ) -> Self:
         """Fit on training texts only, reserving all byte IDs before merges."""
+        if any(isinstance(texts, Iterator) for texts in texts_by_source.values()):
+            raise ValueError("BPE needs two passes over each training source")
         counts, weights = _count_graphemes(texts_by_source)
         target = counts.total() * Fraction(str(character_coverage))
         covered = 0

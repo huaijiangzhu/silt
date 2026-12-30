@@ -3,7 +3,6 @@
 import unittest
 from collections import Counter
 from dataclasses import asdict
-from itertools import islice
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -11,14 +10,12 @@ from unittest.mock import patch
 import lance
 import pyarrow as pa
 import torch
-from torch.utils.data import DataLoader
 
 from silt.config import PredefinedSplitConfig, TrainingConfig
 from silt.data import PackedBatch, TokenBudgetSampler
-from silt.data.pipeline import TrainingData, load_training_data
-from silt.data.splits import DocumentSplits
+from silt.data.dataloader import load_training_data
 from silt.tokenizers import UnicodeBPE, save_tokenizer
-from tests import TINY_CONFIG_PATH
+from tests import TINY_CONFIG_PATH, make_test_loader
 
 
 class TrainingDataTest(unittest.TestCase):
@@ -30,27 +27,27 @@ class TrainingDataTest(unittest.TestCase):
         config.prefetch_depth = 0
         config.token_mixture = {"second": 1e-30}
         # Seed 42 holds out "a" from the three distinct texts.
-        with TemporaryDirectory() as tmp:
-            path = Path(tmp) / "documents.lance"
-            lance.write_dataset(
-                pa.table(
-                    {
-                        "source": ["second", "first", "second", "first"],
-                        "text": ["a", "b", "c", "a"],
-                        "source_split": pa.nulls(4, pa.string()),
-                    }
-                ),
-                str(path),
-            )
-            config.tokenizer = Path(tmp)
-            tokenizer = UnicodeBPE(list("xcba"), [])
-            save_tokenizer(tokenizer, config.tokenizer / "tokenizer.json")
-            data = load_training_data(path, source="all", version=1, config=config)
+        tmp = self.enterContext(TemporaryDirectory())
+        path = Path(tmp) / "documents.lance"
+        lance.write_dataset(
+            pa.table(
+                {
+                    "source": ["second", "first", "second", "first"],
+                    "text": ["a", "b", "c", "a"],
+                    "source_split": pa.nulls(4, pa.string()),
+                }
+            ),
+            str(path),
+        )
+        config.tokenizer = Path(tmp)
+        tokenizer = UnicodeBPE(list("xcba"), [])
+        save_tokenizer(tokenizer, config.tokenizer / "tokenizer.json")
+        data = load_training_data(path, source="all", version=1, config=config)
 
         self.assertEqual(data.document_counts, {"train": 2, "val": 2})
         self.assertEqual(data.version, 1)
         self.assertEqual(data.tokenizer.state_dict(), tokenizer.state_dict())
-        train_batches = data.training_batches()
+        train_batches = iter(data)
         for _ in range(2):
             training = next(train_batches)
             self.assertEqual(
@@ -64,6 +61,65 @@ class TrainingDataTest(unittest.TestCase):
             self.assertEqual([source for source, _ in validation], ["second", "first"])
             for _, batch in validation:
                 self.assertEqual(batch.target_ids.tolist(), tokenizer.encode("a")[1:])
+
+    def test_custom_source_budgets(self) -> None:
+        """Alternate sources deterministically across training and validation passes."""
+        tmp = self.enterContext(TemporaryDirectory())
+        path = Path(tmp) / "documents.lance"
+        lance.write_dataset(
+            pa.table(
+                {
+                    "source": ["a", "b", "a"],
+                    "text": ["abcdefgh", "hgfedcba", "v"],
+                    "source_split": ["train", "train", "validation"],
+                }
+            ),
+            str(path),
+        )
+        config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
+        config.split = PredefinedSplitConfig(type="predefined")
+        config.tokenizer = Path(tmp)
+        config.tokens_per_batch = 2
+        config.max_training_tokens = 8
+        config.tokenization_workers = 1
+        tokenizer = UnicodeBPE(list("abcdefghv"), [])
+        save_tokenizer(tokenizer, config.tokenizer / "tokenizer.json")
+
+        def alternate_sources(batch_index: int) -> dict[str, int]:
+            """Give the full budget to one source at a time."""
+            return {"a" if batch_index % 2 == 0 else "b": 2}
+
+        for depth in (0, 2):
+            config.prefetch_depth = depth
+            with (
+                self.subTest(depth=depth),
+                load_training_data(
+                    path,
+                    source="all",
+                    version=1,
+                    config=config,
+                    sample_token_budget=alternate_sources,
+                ) as loader,
+            ):
+                for _ in range(2):
+                    stream = iter(loader)
+                    batches = [next(stream)]
+                    [(source, validation)] = loader.validation_batches()
+                    self.assertEqual(source, "a")
+                    self.assertEqual(
+                        validation.target_ids.tolist(), tokenizer.encode("v")[1:]
+                    )
+                    batches.extend(stream)
+                    self.assertEqual(
+                        [batch.tokens_by_source for batch in batches],
+                        [{"a": 2}, {"b": 2}] * 2,
+                    )
+                    for batch, text in zip(
+                        batches, ("ab", "hg", "cd", "fe"), strict=True
+                    ):
+                        self.assertEqual(
+                            batch.target_ids.tolist(), tokenizer.encode(text)[1:-1]
+                        )
 
     def test_online_tokenization(self) -> None:
         """A long draw feeds successive batches without touching another source or validation."""
@@ -91,7 +147,7 @@ class TrainingDataTest(unittest.TestCase):
             ) as encode:
                 data = load_training_data(path, source="all", version=1, config=config)
                 encode.assert_not_called()
-                train_batches = data.training_batches()
+                train_batches = iter(data)
                 first = next(train_batches)
                 second = next(train_batches)
                 encode.assert_called_once_with(data.tokenizer, text)
@@ -117,7 +173,7 @@ class TrainingDataTest(unittest.TestCase):
                 )
 
     def test_independent_streams_for_both_objectives(self) -> None:
-        """Mixture draws stay stable across source sizes, reweighting duplicates and masking."""
+        """Mixture draws stay stable across source sizes, duplicate counts and masking."""
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "documents.lance"
             # The sources have different duplicate counts and pass lengths.
@@ -153,14 +209,10 @@ class TrainingDataTest(unittest.TestCase):
                         "noise_seed": 45,
                         "block_sizes": [1, 4, 8],
                     }
-                    base["document_selection"]["default"] = {
-                        "type": "downsample_duplicates",
-                        "exponent": 1.0,
-                    }
                 config = TrainingConfig.model_validate(base)
                 data = load_training_data(path, source="all", version=1, config=config)
                 history = []
-                for batch in data.training_batches():
+                for batch in data:
                     history.append(batch.tokens_by_source)
                     self.assertEqual(sum(batch.tokens_by_source.values()), 67)
                     self.assertEqual(batch.num_targets, 67)
@@ -183,21 +235,18 @@ class TrainingDataTest(unittest.TestCase):
     def test_context_length_only_changes_sample_boundaries(self) -> None:
         """Keep the same stream of token pairs even across different document cuts."""
         tokenizer = UnicodeBPE(list("abc"), [])
-        splits = DocumentSplits(
-            training={"a": ["abc" * 71, "ab"], "b": ["c", "ba" * 91]},
-            validation={},
-        )
+        training = {"a": ["abc" * 71, "ab"], "b": ["c", "ba" * 91]}
         config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
         config.prefetch_depth = 0
         config.tokens_per_batch = 97
         config.token_mixture = {"a": 3, "b": 7}
         shorter = config.model_copy(deep=True)
         shorter.model.context_length = 13
-        long_context = TrainingData(tokenizer, splits, 1, config)
-        short_context = TrainingData(tokenizer, splits, 1, shorter)
+        long_context = make_test_loader(self, tokenizer, config, training=training)
+        short_context = make_test_loader(self, tokenizer, shorter, training=training)
         for left, right in zip(
-            long_context.training_batches(),
-            short_context.training_batches(),
+            long_context,
+            short_context,
             strict=True,
         ):
             self.assertEqual(left.tokens_by_source, right.tokens_by_source)
@@ -213,16 +262,13 @@ class TrainingDataTest(unittest.TestCase):
         config.token_mixture = {"long": 7, "short": 3, "unselected": 1e6}
         config.max_training_tokens = 512 * config.tokens_per_batch
         config.prefetch_depth = 0
-        splits = DocumentSplits(
-            training={"short": ["x"], "long": ["y" * 112]}, validation={}
-        )
-        data = TrainingData(tokenizer, splits, 1, config)
+        training = {"short": ["x"], "long": ["y" * 112]}
+        data = make_test_loader(self, tokenizer, config, training=training)
         counts = Counter()
         expected = {
-            name: tokenizer.encode(rows[0])[1:]
-            for name, rows in splits.training.items()
+            name: tokenizer.encode(rows[0])[1:] for name, rows in training.items()
         }
-        for batch in data.training_batches():
+        for batch in data:
             start = 0
             for name, count in batch.tokens_by_source.items():
                 tokens = expected[name]
@@ -237,63 +283,18 @@ class TrainingDataTest(unittest.TestCase):
         self.assertEqual(counts.total(), config.max_training_tokens)
         self.assertAlmostEqual(counts["short"] / counts.total(), 0.3, delta=0.01)
 
-    def test_source_local_selection(self) -> None:
-        """Changing eligibility in one source leaves the mixture and other rows alone."""
-        settings = TrainingConfig.model_validate_json(
-            TINY_CONFIG_PATH.read_bytes()
-        ).model_dump()
-        settings.update(
-            max_training_tokens=128 * 64,
-            token_mixture={"chat": 0.3, "posts": 0.7},
-            prefetch_depth=0,
-        )
-        rows = {
-            "chat": ["a"] * 16 + list("bcdefgh"),
-            "posts": ["i" * 145, "j", "k" * 9, "l" * 32],
-        }
-        tokenizer = UnicodeBPE(list("abcdefghijkl"), [])
-        splits = DocumentSplits(training=rows, validation={"chat": ["a", "a"]})
-        baseline = TrainingData(
-            tokenizer, splits, 1, TrainingConfig.model_validate(settings)
-        )
-        settings["document_selection"]["by_source"] = {
-            "chat": {"type": "downsample_duplicates", "exponent": 0.5}
-        }
-        changed = TrainingData(
-            tokenizer, splits, 1, TrainingConfig.model_validate(settings)
-        )
-        with patch("silt.data.sampler.Counter", wraps=Counter) as count_texts:
-            original = list(baseline.training_batches())
-            count_texts.assert_not_called()
-            filtered = list(changed.training_batches())
-            next(changed.training_batches())
-            count_texts.assert_called_once_with(rows["chat"])
-        repeated_id = tokenizer.encode("a")[1]
-        for old, new in zip(original, filtered, strict=True):
-            self.assertEqual(old.tokens_by_source, new.tokens_by_source)
-            self.assertEqual(set(old.tokens_by_source), set(rows))
-            first_post = old.tokens_by_source["chat"]
-            torch.testing.assert_close(
-                old.target_ids[first_post:], new.target_ids[first_post:]
-            )
-            torch.testing.assert_close(
-                old.input_ids[first_post:], new.input_ids[first_post:]
-            )
-
-        def num_repeats(batches: list[PackedBatch]) -> int:
-            """Only the repeated chat row contains this token."""
-            return sum((b.target_ids == repeated_id).sum().item() for b in batches)
-
-        self.assertLess(num_repeats(filtered), num_repeats(original))
-        # Adding a source before "posts" must not renumber the existing RNG streams.
-        extra = DocumentSplits(
-            training={**rows, "articles": ["i"]}, validation=splits.validation
-        )
-        expanded = TrainingData(tokenizer, extra, 1, changed.config)
-        for name in rows:
-            _, before = changed.training_dataset.sources[name]
-            _, after = expanded.training_dataset.sources[name]
-            self.assertEqual(list(islice(before, 100)), list(islice(after, 100)))
+    def test_preserve_duplicate_frequency(self) -> None:
+        """All repeated rows contribute once in each complete permutation."""
+        config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
+        config.prefetch_depth = 0
+        config.tokens_per_batch = 2 * 19
+        config.max_training_tokens = 3 * config.tokens_per_batch
+        tokenizer = UnicodeBPE(list("abcd"), [])
+        texts = ["a"] * 16 + list("bcd")
+        data = make_test_loader(self, tokenizer, config, training={"chat": texts})
+        expected = Counter(tokenizer.encode(text)[1] for text in texts)
+        for batch in data:
+            self.assertEqual(Counter(batch.target_ids[::2].tolist()), expected)
 
     def test_validation_packs_whole_samples_per_source(self) -> None:
         """Keep document context and isolate sources across successive loader batches."""
@@ -302,34 +303,34 @@ class TrainingDataTest(unittest.TestCase):
         config.split = PredefinedSplitConfig(type="predefined")
         config.tokens_per_batch = 2 * config.model.context_length
         texts = ["x", "a" * 39, "b" * 39, "c" * 39, "d" * 80]
-        with TemporaryDirectory() as tmp:
-            path = Path(tmp) / "documents.lance"
-            lance.write_dataset(
-                pa.table(
-                    {
-                        "source": ["a", "a", "a", "a", "b"],
-                        "text": texts,
-                        "source_split": ["train"] + ["validation"] * 4,
-                    }
-                ),
-                str(path),
-            )
-            config.tokenizer = Path(tmp)
-            tokenizer = UnicodeBPE(list("xabcd"), [])
-            save_tokenizer(tokenizer, Path(tmp) / "tokenizer.json")
-            data = load_training_data(path, source="all", version=1, config=config)
-            settings = config.model_dump()
-            settings["objective"] = {
-                "type": "masked_block_denoising",
-                "noise_seed": 45,
-                "block_sizes": [1, 4, 8],
-            }
-            mixed = load_training_data(
-                path,
-                source="all",
-                version=1,
-                config=TrainingConfig.model_validate(settings),
-            )
+        tmp = self.enterContext(TemporaryDirectory())
+        path = Path(tmp) / "documents.lance"
+        lance.write_dataset(
+            pa.table(
+                {
+                    "source": ["a", "a", "a", "a", "b"],
+                    "text": texts,
+                    "source_split": ["train"] + ["validation"] * 4,
+                }
+            ),
+            str(path),
+        )
+        config.tokenizer = Path(tmp)
+        tokenizer = UnicodeBPE(list("xabcd"), [])
+        save_tokenizer(tokenizer, Path(tmp) / "tokenizer.json")
+        data = load_training_data(path, source="all", version=1, config=config)
+        settings = config.model_dump()
+        settings["objective"] = {
+            "type": "masked_block_denoising",
+            "noise_seed": 45,
+            "block_sizes": [1, 4, 8],
+        }
+        mixed = load_training_data(
+            path,
+            source="all",
+            version=1,
+            config=TrainingConfig.model_validate(settings),
+        )
         batches = list(data.validation_batches())
         for (source, expected), (other, actual) in zip(
             batches, mixed.validation_batches(), strict=True
@@ -351,6 +352,39 @@ class TrainingDataTest(unittest.TestCase):
             [t for text in texts[1:] for t in tokenizer.encode(text)[1:]],
         )
 
+    def test_parallel_tokenization_preserves_document_order(self) -> None:
+        """Interleave differently sized draws across worker tasks and context cuts."""
+        config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
+        config.model.context_length = 7
+        config.tokens_per_batch = 23
+        config.max_training_tokens = 40 * config.tokens_per_batch
+        config.tokenization_workers = 2
+        config.documents_per_tokenization_batch = 3
+        texts = ["xy" * 89, "abc", "😀", "abc", "xyz", "x" * 13, "a", "中文", "bc"]
+        tokenizer = UnicodeBPE(list("abcxyz"), [])
+        training = {"text": texts}
+        parallel = make_test_loader(self, tokenizer, config, training=training)
+        sync = config.model_copy(update={"prefetch_depth": 0})
+        expected = list(make_test_loader(self, tokenizer, sync, training=training))
+        self.assertEqual(len(expected), 40)
+        before = torch.get_rng_state()
+        for batch, reference in zip(parallel, expected, strict=True):
+            torch.testing.assert_close(asdict(batch), asdict(reference), rtol=0, atol=0)
+        torch.testing.assert_close(torch.get_rng_state(), before)
+
+    def test_more_sources_than_workers(self) -> None:
+        """One worker can serve all sources without changing their order or budgets."""
+        config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
+        config.tokenization_workers = 1
+        tokenizer = UnicodeBPE(list("abc"), [])
+        training = {"a": ["a" * 100], "b": ["b", "bb"], "c": ["cc"]}
+        data = make_test_loader(self, tokenizer, config, training=training)
+        sync = config.model_copy(update={"prefetch_depth": 0})
+        reference = make_test_loader(self, tokenizer, sync, training=training)
+        for actual, expected in zip(data, reference, strict=True):
+            self.assertEqual(set(actual.tokens_by_source), set(training))
+            torch.testing.assert_close(asdict(actual), asdict(expected), rtol=0, atol=0)
+
     def test_prefetched_clean_batches(self) -> None:
         """Prefetch always returns clean pairs, independent of the objective and its seed."""
         settings = TrainingConfig.model_validate_json(
@@ -362,62 +396,52 @@ class TrainingDataTest(unittest.TestCase):
             "block_sizes": [1, 4, 8],
         }
         settings["split"] = {"type": "predefined"}
-        settings["document_selection"]["default"] = {
-            "type": "downsample_duplicates",
-            "exponent": 0.5,
-        }
         settings["max_training_tokens"] = 3 * settings["tokens_per_batch"] + 1
-        with TemporaryDirectory() as tmp:
-            path = Path(tmp) / "documents.lance"
-            lance.write_dataset(
-                pa.table(
-                    {
-                        "source": ["a", "a", "b", "b", "a", "a"],
-                        "text": [
-                            "ab" * 10,
-                            "aa" * 12,
-                            "ba" * 10,
-                            "bb" * 12,
-                            "ab" * 10,
-                            "ba" * 27,
-                        ],
-                        "source_split": ["train", "validation"] * 2
-                        + ["train", "train"],
-                    }
-                ),
-                str(path),
-            )
-            settings["tokenizer"] = Path(tmp)
-            save_tokenizer(UnicodeBPE(list("ab"), []), Path(tmp) / "tokenizer.json")
-            config = TrainingConfig.model_validate(settings)
-            data = load_training_data(path, source="all", version=1, config=config)
-            config.prefetch_depth = 0
-            reference = load_training_data(path, source="all", version=1, config=config)
+        tmp = self.enterContext(TemporaryDirectory())
+        path = Path(tmp) / "documents.lance"
+        lance.write_dataset(
+            pa.table(
+                {
+                    "source": ["a", "a", "b", "b", "a", "a"],
+                    "text": [
+                        "ab" * 10,
+                        "aa" * 12,
+                        "ba" * 10,
+                        "bb" * 12,
+                        "ab" * 10,
+                        "ba" * 27,
+                    ],
+                    "source_split": ["train", "validation"] * 2 + ["train", "train"],
+                }
+            ),
+            str(path),
+        )
+        settings["tokenizer"] = Path(tmp)
+        save_tokenizer(UnicodeBPE(list("ab"), []), Path(tmp) / "tokenizer.json")
+        config = TrainingConfig.model_validate(settings)
+        data = load_training_data(path, source="all", version=1, config=config)
+        config.prefetch_depth = 0
+        reference = load_training_data(path, source="all", version=1, config=config)
 
-            settings["objective"]["noise_seed"] = 123
-            settings["prefetch_depth"] = 0
-            changed = load_training_data(
-                path,
-                source="all",
-                version=1,
-                config=TrainingConfig.model_validate(settings),
-            )
+        settings["objective"]["noise_seed"] = 123
+        settings["prefetch_depth"] = 0
+        changed = load_training_data(
+            path,
+            source="all",
+            version=1,
+            config=TrainingConfig.model_validate(settings),
+        )
 
-        self.assertIsInstance(data.validation_loader, DataLoader)
-        self.assertIsNone(data.validation_loader.batch_size)
-        self.assertEqual(data.validation_loader.num_workers, 1)
-        self.assertEqual(data.validation_loader.prefetch_factor, 2)
-        self.assertEqual(reference.validation_loader.num_workers, 0)
-        self.assertTrue(data.validation_loader.persistent_workers)
-
+        self.enterContext(data)
         rng_state = torch.get_rng_state()
-        with patch("silt.data.pipeline.DataLoader", wraps=DataLoader) as loader:
-            actual = list(data.training_batches())
-            self.assertEqual(loader.call_args.kwargs["num_workers"], 1)
-            self.assertEqual(loader.call_args.kwargs["prefetch_factor"], 2)
-            self.assertIsNone(loader.call_args.kwargs["batch_size"])
+        stream = iter(data)
+        actual = [next(stream)]
+        # Pause training with ready batches queued and run validation on the same pool.
+        early = list(data.validation_batches())
+        self.assertEqual([name for name, _ in early], ["a", "b"])
+        actual.extend(stream)
         self.assertEqual(len(actual), 4)
-        for batch, expected in zip(actual, reference.training_batches(), strict=True):
+        for batch, expected in zip(actual, reference, strict=True):
             self.assertIsInstance(batch, PackedBatch)
             self.assertEqual(batch.num_targets, config.tokens_per_batch)
             self.assertEqual(sum(batch.tokens_by_source.values()), batch.num_targets)
@@ -425,7 +449,7 @@ class TrainingDataTest(unittest.TestCase):
 
         # Interleave two fresh passes after exhausting the first one. Neither
         # the document cursors nor the token pairs may depend on the order of reads.
-        left, right = reference.training_batches(), reference.training_batches()
+        left, right = iter(reference), iter(reference)
         for expected in actual:
             for stream in (left, right):
                 torch.testing.assert_close(
@@ -434,7 +458,7 @@ class TrainingDataTest(unittest.TestCase):
         self.assertIsNone(next(left, None))
         self.assertIsNone(next(right, None))
 
-        other_noise = list(changed.training_batches())
+        other_noise = list(changed)
         self.assertEqual(
             [b.tokens_by_source for b in actual],
             [b.tokens_by_source for b in other_noise],

@@ -9,9 +9,14 @@ import lance
 import pyarrow as pa
 import torch
 
-from silt.config import PredefinedSplitConfig, RandomSplitConfig, TrainingConfig
-from silt.data.pipeline import load_training_data
-from silt.data.splits import split_documents
+from silt.config import (
+    PredefinedSplitConfig,
+    RandomSplitConfig,
+    SplitConfig,
+    TrainingConfig,
+)
+from silt.data.dataloader import load_training_data
+from silt.data.splits import DocumentSplits, load_document_splits
 from silt.tokenizers import UnicodeBPE, save_tokenizer
 from tests import TINY_CONFIG_PATH
 
@@ -32,6 +37,12 @@ class ValidationSplitTest(unittest.TestCase):
         self.random = RandomSplitConfig(
             type="random", seed=42, validation_fraction=0.05
         )
+
+    def split_documents(self, rows: pa.Table, policy: SplitConfig) -> DocumentSplits:
+        """Resolve real snapshot offsets for this fixture."""
+        with TemporaryDirectory() as tmp:
+            snapshot = lance.write_dataset(rows, str(Path(tmp) / "test.lance"))
+            return load_document_splits(snapshot, source="all", config=policy)
 
     def test_predefined_split(self) -> None:
         """Retain duplicate rows within a split and isolate test and validation."""
@@ -54,7 +65,7 @@ class ValidationSplitTest(unittest.TestCase):
                 self.assertEqual(data.version, 1)
                 self.assertEqual(data.document_counts, {"train": 2, "val": 2})
                 self.assertEqual(data.tokenizer.state_dict(), expected.state_dict())
-                batch = next(data.training_batches())
+                batch = next(iter(data))
                 self.assertEqual(batch.tokens_by_source, {"chat": 128})
                 self.assertEqual(
                     batch.target_ids.tolist(), expected.encode("a")[1:] * 64
@@ -80,11 +91,17 @@ class ValidationSplitTest(unittest.TestCase):
         )
         rows = pa.concat_tables([self.rows, notes])
         with self.assertRaisesRegex(ValueError, "source_split"):
-            split_documents(rows, self.predefined)
+            self.split_documents(rows, self.predefined)
         policy = PredefinedSplitConfig(type="predefined", unassigned=self.random)
-        split = split_documents(rows, policy)
-        self.assertEqual(split.training, {"chat": ["a", "a"], "notes": ["c"]})
-        self.assertEqual(split.validation, {"chat": ["v", "v"], "notes": ["b", "b"]})
+        split = self.split_documents(rows, policy)
+        self.assertEqual(
+            {k: v.tolist() for k, v in split.training.items()},
+            {"chat": [0, 2], "notes": [10]},
+        )
+        self.assertEqual(
+            {k: v.tolist() for k, v in split.validation.items()},
+            {"chat": [4, 7], "notes": [9, 11]},
+        )
 
     def test_one_unassigned_document(self) -> None:
         """A singleton can train when another source provides validation."""
@@ -96,9 +113,9 @@ class ValidationSplitTest(unittest.TestCase):
             }
         )
         policy = PredefinedSplitConfig(type="predefined", unassigned=self.random)
-        split = split_documents(pa.concat_tables([self.rows, note]), policy)
-        self.assertEqual(split.training["notes"], ["b"])
-        self.assertEqual(split.validation, {"chat": ["v", "v"]})
+        split = self.split_documents(pa.concat_tables([self.rows, note]), policy)
+        self.assertEqual(split.training["notes"].tolist(), [9])
+        self.assertEqual(split.validation["chat"].tolist(), [4, 7])
 
     def test_random_resplit(self) -> None:
         """A new holdout can only draw from eligible texts, never published holdouts."""
@@ -110,17 +127,37 @@ class ValidationSplitTest(unittest.TestCase):
             }
         )
         rows = pa.concat_tables([extra, self.rows])
-        first = split_documents(rows, self.random)
-        self.assertEqual(first, split_documents(rows, self.random))
-        other = split_documents(rows, self.random.model_copy(update={"seed": 123}))
-        self.assertNotEqual(first.validation, other.validation)
+        first = self.split_documents(rows, self.random)
+        self.assertEqual(
+            first.validation["chat"].tolist(),
+            self.split_documents(rows, self.random).validation["chat"].tolist(),
+        )
+        other = self.split_documents(rows, self.random.model_copy(update={"seed": 123}))
+        self.assertNotEqual(
+            first.validation["chat"].tolist(), other.validation["chat"].tolist()
+        )
         for result in [first, other]:
-            train, val = result.training["chat"], result.validation["chat"]
+            train, val = [
+                rows["text"].take(part["chat"]).to_pylist()
+                for part in (result.training, result.validation)
+            ]
             self.assertCountEqual(train + val, [*list("0123456789"), "a", "a"])
             self.assertTrue(set(train).isdisjoint(val))
+
+    def test_invalid_text(self) -> None:
+        """Reject empty or missing content before selecting a random holdout."""
+        for invalid in (None, "", "  "):
+            rows = self.rows.set_column(
+                2, "text", pa.array([invalid] + list("abcdefgh"))
+            )
+            with (
+                self.subTest(invalid=invalid),
+                self.assertRaisesRegex(ValueError, "nonempty text"),
+            ):
+                self.split_documents(rows, self.random)
 
     def test_empty_after_exclusions(self) -> None:
         """Fail before fitting if filtering empties either side of a split."""
         for indices in ([0, 1], [1, 4], [0, 5, 8]):
             with self.subTest(indices=indices), self.assertRaises(ValueError):
-                split_documents(self.rows.take(indices), self.predefined)
+                self.split_documents(self.rows.take(indices), self.predefined)

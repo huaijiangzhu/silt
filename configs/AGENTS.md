@@ -28,23 +28,8 @@ See [sampling](../src/silt/data/AGENTS.md) and
 Normalize positive relative weights over selected sources with training data.
 Each unspecified source gets weight 1.
 
-`document_selection` chooses which rows are eligible within each training
-source. Both presets default to `{"type":"downsample_duplicates","exponent":0.5}`.
-Replace that rule with `{"type":"all"}` for a full shuffle without counting
-duplicates. Set `by_source` to override specific sources. For example, to
-discount copies only in one source, use the following selection.
-
-```json
-{
-  "default": {"type": "all"},
-  "by_source": {
-    "chat": {"type": "downsample_duplicates", "exponent": 0.5}
-  }
-}
-```
-
-The exponent must be in (0, 1]. Validation always visits all held-out rows
-in source order.
+Each permutation includes all training rows from its source. Repeated rows
+retain their original frequency. Validation visits all held-out rows in source order.
 
 Set `tokens_per_batch` to any positive integer. Each update draws that many
 target tokens across sources in one multinomial draw using `token_mixture`.
@@ -54,15 +39,28 @@ preserves the allocation and only changes sample boundaries.
 At context length 256 each sample can have 256 targets for pure AR and 255
 for mixed diffusion, which includes BOS or a carry token in the first block.
 Use target tokens for warmup, evaluation intervals and the training budget.
-`prefetch_depth` sets the PyTorch DataLoader's `prefetch_factor` with one
-spawned worker per loader. Both presets use 2. Set it to 0 for synchronous
-loading in the training process. Only the validation worker persists across
-passes. `num_threads` controls PyTorch CPU operations in the training process.
+
+## Tokenization and CPU prefetch
+
+Both presets share `tokenization_workers` (6) across all sources and both
+splits. Workers receive row positions in the pinned Lance snapshot.
+`documents_per_tokenization_batch` limits each task to 256 documents by
+default. Cap each task at the number of rows in its source.
+
+`prefetch_depth` (2) bounds upcoming model batches per active iterator,
+including the batch being packed. Training and validation have independent
+queues. Each active source can also queue up to
+`tokenization_workers * prefetch_depth` read and encode tasks, capped at
+the number of tasks needed to cover that source.
+Set it to 0 to read and encode one document at a time and pack synchronously.
+`num_threads` controls PyTorch CPU operations in the training process.
+
+## Schedule and objectives
 
 Both presets evaluate every 10 million targets and at the final update.
 Adjust `eval_interval_tokens` for shorter runs.
 
-The `seeds` object names the model, DataLoader, source selection and document
+The `seeds` object names the model, source selection and document
 order streams. Both presets share these seeds. Derive each source's document seed from
 `document_order` and its UTF-8 name. Adding another source can change the
 mixture without renumbering the original document streams.

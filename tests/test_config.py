@@ -68,8 +68,19 @@ class ConfigTest(unittest.TestCase):
             )
             self.assertEqual(config.training_steps, steps)
 
+    def test_tokenization_settings(self) -> None:
+        """Both the worker budget and documents per task are positive integers."""
+        preset = json.loads(TINY_CONFIG_PATH.read_text())
+        for key in ("tokenization_workers", "documents_per_tokenization_batch"):
+            for invalid in (-1, 0, True, 1.5, "2"):
+                with (
+                    self.subTest(key=key, invalid=invalid),
+                    self.assertRaises(ValidationError),
+                ):
+                    TrainingConfig.model_validate({**preset, key: invalid})
+
     def test_prefetch_depth(self) -> None:
-        """Allow synchronous loading or an integer number of batches ahead."""
+        """Allow synchronous loading or an integer number of tasks ahead."""
         preset = json.loads(TINY_CONFIG_PATH.read_text())
         for depth in (0, 1, 2):
             TrainingConfig.model_validate({**preset, "prefetch_depth": depth})
@@ -192,30 +203,16 @@ class ConfigTest(unittest.TestCase):
         with self.assertRaises(ValidationError):
             TrainingConfig.model_validate(settings)
 
-    def test_document_selection(self) -> None:
-        """Parse duplicate selection separately for the default and each override."""
+    def test_reject_obsolete_sampling_settings(self) -> None:
+        """Do not silently change how a run with old selection rules is sampled."""
         preset = json.loads(TINY_CONFIG_PATH.read_text())
-        self.assertEqual(
-            TrainingConfig.model_validate(preset).document_selection.default.type, "all"
-        )
-        policy = preset["document_selection"]
-        policy["by_source"] = {
-            "chat": {"type": "downsample_duplicates", "exponent": 0.5}
-        }
-        parsed = TrainingConfig.model_validate(preset)
-        self.assertEqual(parsed.model_dump(mode="json"), preset)
-        for invalid in (
-            {"type": "all", "exponent": 0.5},
-            {"type": "downsample_duplicates"},
-            {"type": "unknown"},
-            *(
-                {"type": "downsample_duplicates", "exponent": x}
-                for x in (0, -1, True, "1", 1.1)
-            ),
-        ):
-            policy["by_source"]["chat"] = invalid
-            with self.subTest(invalid=invalid), self.assertRaises(ValidationError):
-                TrainingConfig.model_validate(preset)
+        with self.assertRaises(ValidationError):
+            TrainingConfig.model_validate(
+                {**preset, "document_selection": {"default": {"type": "all"}}}
+            )
+        preset["seeds"]["data_loader"] = 1
+        with self.assertRaises(ValidationError):
+            TrainingConfig.model_validate(preset)
 
     def test_mixture_settings(self) -> None:
         """Allow any finite positive relative weight for a source."""

@@ -18,6 +18,14 @@ from tests import TOKENIZER_CONFIG_PATH
 class TrainTokenizerTest(unittest.TestCase):
     """Keep the vocabulary independent of model training and protected holdouts."""
 
+    def test_reject_single_pass_inputs(self) -> None:
+        """An exhausted iterator would silently leave BPE without merges."""
+        config = TokenizerTrainingConfig.model_validate_json(
+            TOKENIZER_CONFIG_PATH.read_bytes()
+        )
+        with self.assertRaisesRegex(ValueError, "two passes"):
+            fit_tokenizer(config.tokenizer, {"chat": iter(["你好", "你好"])})
+
     def test_selected_snapshot_and_splits(self) -> None:
         """Keep duplicates, exclude held-out copies and record the pinned input."""
         rows = pa.table(

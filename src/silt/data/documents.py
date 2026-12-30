@@ -1,13 +1,15 @@
-"""Read documents and their original split labels from a single Lance snapshot."""
+"""Select logical row positions in one pinned Lance snapshot."""
 
 from collections.abc import Sequence
 from enum import StrEnum
-from pathlib import Path
 
 import lance
+import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
-import pyarrow.dataset as ds
+
+# Bound temporary Arrow and Python text buffers during split and vocabulary scans.
+DOCUMENT_SCAN_BATCH_SIZE = 65_536
 
 
 class SourceSplit(StrEnum):
@@ -18,20 +20,20 @@ class SourceSplit(StrEnum):
     TEST = "test"
 
 
-def load_documents(
-    path: str | Path, *, source: str | Sequence[str], version: int | None = None
-) -> tuple[pa.Table, int]:
-    """Read selected rows in snapshot order without assigning experiment roles."""
+def select_document_rows(
+    snapshot: lance.LanceDataset, source: str | Sequence[str]
+) -> pa.Table:
+    """Number live rows before filtering so the indices work with snapshot.take."""
     sources = [source] if isinstance(source, str) else list(source)
     if not sources or "all" in sources and sources != ["all"]:
         raise ValueError("Specify one or more sources or use 'all' alone")
 
-    dataset = lance.dataset(str(path), version=version)
-    predicate = None if sources == ["all"] else ds.field("source").isin(sources)
-    rows = dataset.to_table(
-        columns=["source", "text", "source_split"], filter=predicate
+    rows = snapshot.to_table(columns=["source", "source_split"], scan_in_order=True)
+    rows = rows.append_column(
+        "row_index", pa.array(np.arange(len(rows), dtype=np.int64))
     )
-    if predicate is not None:
+    if sources != ["all"]:
+        rows = rows.filter(pc.is_in(rows["source"], value_set=pa.array(sources)))
         missing = set(sources) - set(rows["source"].unique().to_pylist())
         if missing:
             raise ValueError(f"Unknown source: {sorted(missing)}")
@@ -41,9 +43,9 @@ def load_documents(
     for label in rows["source_split"].unique().to_pylist():
         if label is not None:
             SourceSplit(label)
-    if (
-        rows["text"].null_count
-        or pc.any(pc.equal(pc.utf8_trim_whitespace(rows["text"]), "")).as_py()
-    ):
-        raise ValueError("Documents must have nonempty text")
-    return rows, dataset.version
+    return rows
+
+
+def read_texts(snapshot: lance.LanceDataset, rows: Sequence[int]) -> pa.ChunkedArray:
+    """Read just the requested documents, preserving row order and multiplicity."""
+    return snapshot.take(rows, columns=["text"])["text"]

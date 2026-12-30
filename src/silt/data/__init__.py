@@ -1,15 +1,12 @@
 """Public document, sampling and batching interfaces."""
 
-from silt.data.dataset import PackedDataset, SampleReader, tokenize_documents
-from silt.data.packing import PackedBatch, build_next_token_batch
-from silt.data.sampler import ShuffledSampler, TokenBudgetSampler
+from silt.data.packing import PackedBatch, SampleReader, build_next_token_batch
+from silt.data.sampler import TokenBudgetSampler, shuffle_rows
 
 __all__ = [
     "PackedBatch",
-    "PackedDataset",
     "SampleReader",
-    "ShuffledSampler",
     "TokenBudgetSampler",
     "build_next_token_batch",
-    "tokenize_documents",
+    "shuffle_rows",
 ]
