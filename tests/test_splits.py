@@ -15,7 +15,7 @@ from silt.config import (
     SplitConfig,
     TrainingConfig,
 )
-from silt.data.pipeline import load_training_data
+from silt.data.dataloader import load_training_data
 from silt.data.splits import DocumentSplits, load_document_splits
 from silt.tokenizers import UnicodeBPE, save_tokenizer
 from tests import TINY_CONFIG_PATH

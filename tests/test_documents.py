@@ -8,7 +8,7 @@ import pyarrow as pa
 from silt.data.documents import select_document_rows
 
 
-class CorpusTest(unittest.TestCase):
+class DocumentRowsTest(unittest.TestCase):
     """Check source selection and snapshot pinning."""
 
     def test_source_selection(self) -> None:

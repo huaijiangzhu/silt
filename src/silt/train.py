@@ -13,7 +13,7 @@ import torch
 
 from silt.checkpoint import CheckpointManager
 from silt.config import MaskedBlockDenoisingConfig, TrainingConfig
-from silt.data.pipeline import DataLoader, load_training_data
+from silt.data.dataloader import DataLoader, load_training_data
 from silt.models import LanguageModel
 from silt.objectives import MaskedBlockDenoising, NextTokenPrediction
 

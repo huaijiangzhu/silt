@@ -13,7 +13,7 @@ import torch
 
 from silt.config import PredefinedSplitConfig, TrainingConfig
 from silt.data import PackedBatch, TokenBudgetSampler
-from silt.data.pipeline import load_training_data
+from silt.data.dataloader import load_training_data
 from silt.tokenizers import UnicodeBPE, save_tokenizer
 from tests import TINY_CONFIG_PATH, make_test_loader
 

@@ -18,7 +18,12 @@ across partitions. For example, select all three partitions of LCCC-base with
 
 ## Split and vocabulary
 
-`documents.py` reads one pinned Lance snapshot. Require the `source_split`
+A snapshot is the table as it existed at one Lance version. Select the
+version once when opening the dataset. Use that version for the split and
+for every subsequent document read. The same logical row number can refer
+to different documents across versions.
+
+`documents.py` selects rows and reads texts. Require the `source_split`
 column even when every value is null. Migrate legacy split labels embedded
 in source names before training on those snapshots.
 
@@ -38,14 +43,16 @@ the draw is complete. Keep only the row indices for model training.
 Only `silt-train-tokenizer` fits Unicode BPE. Model training encodes a complete
 document with BOS and EOS each time it is drawn.
 
-## Shared loading pipeline
+## Loading and batching
 
 Use `with load_training_data(...) as loader` for the lifetime of a run.
 Iterate `loader` for training and `loader.validation_batches()` for each
-evaluation pass. Choose split-specific policies in `pipeline.py`. Keep
-sampling, packing and collation independent of the split.
+evaluation pass. `dataloader.py` selects the row order and sample limits
+for each pass and manages the lifetime of the tokenization pool and batch
+prefetcher. Keep sampling and packing independent of the split.
 
-Each call to `iter(loader)` creates a `TrainingBatchIterator` at batch zero
+Keep the state of each pass in `batch_iterators.py`. Each call to
+`iter(loader)` creates a `TrainingBatchIterator` at batch zero
 with a fresh `SampleReader` for each source. Each reader tracks the first
 unconsumed pair, including across tokenization batches. Check the entire
 allocation before advancing any reader. Skip sources with zero budget.
@@ -93,13 +100,15 @@ draw and token offset per source at the last consumed batch, excluding prefetch.
 
 ## CPU prefetch
 
-One process pool serves all active sources and both splits. Each worker opens
-the pinned version once and reads `text` for a batch of row numbers.
+In `online_tokenization.py`, one `TokenizationPool` serves all active sources
+and both splits. Each worker opens the pinned version once and reads `text`
+for a batch of row numbers.
 Return separate token ID lists in draw order. Each source has its own bounded
 queue of futures. Only consumption submits another request, so a full buffer
 leaves workers available to other sources.
 
-With prefetch enabled, each active pass has its own `BatchProducer`.
+In `batch_prefetch.py`, the `BatchPrefetcher` gives each active pass its
+own `BatchProducer` when prefetch is enabled.
 Only its thread advances the underlying iterator. Wait for space in the
 bounded queue before requesting the next batch so `prefetch_depth` also
 counts work in progress. Training can pause with its queue full while
@@ -110,9 +119,10 @@ on demand in the caller.
 
 ## Validation
 
-Read held-out rows in snapshot order within each source. Keep each model
-batch within one source for metrics. Every evaluation starts a new pass
-with independent readers and reuses the training pool.
+`ValidationBatchIterator` reads held-out rows in snapshot order within each
+source. Finish one source before requesting documents from the next. Keep
+each model batch within one source for metrics. Every evaluation starts a
+new pass with independent readers and reuses the training pool.
 
 With `split_to_fit=False`, defer a whole sample if it would overflow a
 nonempty batch. Keep the final partial batch. If the training budget is

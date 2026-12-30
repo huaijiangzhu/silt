@@ -11,7 +11,7 @@ import torch
 
 from silt.config import TokenizerTrainingConfig, TrainingConfig
 from silt.data import PackedBatch, build_next_token_batch
-from silt.data.pipeline import DataLoader
+from silt.data.dataloader import DataLoader
 from silt.data.splits import DocumentSplits
 from silt.tokenizers import Tokenizer
 from silt.train_tokenizer import train_tokenizer
