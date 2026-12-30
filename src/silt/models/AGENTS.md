@@ -12,10 +12,13 @@ LayerNorm checkpoints.
 
 ## Inputs and attention
 
-Call `model(input_ids, rope_positions=..., attention_mask=...)` for all token
+Call `model(input_ids, positions_in_sample=..., attention_mask=...)` for all token
 logits. The Transformer accepts embedded tokens with the same two keyword
-arguments. It looks up rotations once and reuses the caller's mask at every
-layer. Keep sample boundaries and visibility rules outside the model.
+arguments. Each entry in `positions_in_sample` counts from the start of
+the sample, including its BOS or carry token at zero. Copies of a token
+share its position even when stored at different packed indices.
+The Transformer looks up rotations once and reuses the caller's mask at
+every layer. Keep sample boundaries and visibility rules outside the model.
 
 Packed training and validation use `[T, D]` embeddings with a FlexAttention
 `BlockMask` on CUDA. [Objectives](../objectives/AGENTS.md) supply the mask
@@ -28,7 +31,7 @@ projection and MLP dropout remain configurable.
 
 ## Rotary position embeddings
 
-Call `self.rotary_position_embedding(rope_positions)` once per Transformer pass.
+Call `self.rotary_position_embedding(positions_in_sample)` once per Transformer pass.
 Share the resulting complex tensor across layers. Packed samples and generation
 rows each start at position zero. Apply `apply_rope` to queries and keys only.
 Keep the rotation math and nonpersistent buffer in

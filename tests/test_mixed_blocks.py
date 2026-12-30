@@ -9,7 +9,7 @@ from torch.nn import functional as F
 from torch.nn.attention.flex_attention import create_mask
 
 from benchmarks.attention import batched_causal_logits
-from silt.config import ModelConfig, TrainingConfig
+from silt.config import MaskedBlockDenoisingConfig, ModelConfig, TrainingConfig
 from silt.data import SampleReader, tokenize_documents
 from silt.models import LanguageModel
 from silt.objectives import MaskedBlockDenoising
@@ -19,7 +19,6 @@ from silt.objectives.block_attention import (
     pack_mixed_blocks,
     sample_block_sizes,
 )
-from silt.objectives.masking import DenoisingBatch, build_denoising_batch
 from silt.tokenizers import SpecialToken, UnicodeBPE
 from tests import make_test_batch, requires_cuda
 
@@ -73,7 +72,8 @@ class MixedBlocksTest(unittest.TestCase):
         )
         blocks = pack_mixed_blocks(batch, torch.tensor([1, 4]))
         self.assertEqual(
-            blocks.rope_positions.tolist(), [0, 1, 0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 6, 7]
+            blocks.positions_in_sample.tolist(),
+            [0, 1, 0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 6, 7],
         )
         with patch(
             "silt.objectives.attention_masks.compiled_create_block_mask", create_mask
@@ -89,6 +89,30 @@ class MixedBlocksTest(unittest.TestCase):
         )
         for row, expected in zip(allowed, visible, strict=True):
             self.assertEqual(row.nonzero().flatten().tolist(), expected)
+
+    def test_position_in_sample_and_packed_visibility(self) -> None:
+        """B and B′ share positions but B′ must never see the answers in B."""
+        batch = make_test_batch(
+            [torch.tensor([1, 9, 2]), torch.arange(11), torch.tensor([1, 2])]
+        )
+        blocks = pack_mixed_blocks(batch, torch.tensor([1, 4, 4]))
+        # An AR sample, two clean blocks and three noisy copies, then a short tail.
+        self.assertEqual(
+            blocks.positions_in_sample.tolist(),
+            [0, 1] + list(range(8)) + list(range(12)) + list(range(4)),
+        )
+        with patch(
+            "silt.objectives.attention_masks.compiled_create_block_mask", create_mask
+        ):
+            visible = build_block_denoising_attention_mask(blocks.visible_ranges)[0, 0]
+        # B′ can see clean A and itself, C′ can see both clean blocks and itself.
+        self.assertEqual(
+            visible[14].nonzero().flatten().tolist(), [2, 3, 4, 5, 14, 15, 16, 17]
+        )
+        self.assertEqual(
+            visible[18].nonzero().flatten().tolist(),
+            list(range(2, 10)) + list(range(18, 22)),
+        )
 
     def test_context_boundary_and_carry(self) -> None:
         """Count BOS in the first block and reuse a carry without scoring it twice."""
@@ -106,9 +130,9 @@ class MixedBlocksTest(unittest.TestCase):
         self.assertEqual(batch.target_ids.tolist().count(SpecialToken.EOS), 1)
         for width in (4, 8):
             blocks = pack_mixed_blocks(batch, torch.full((3,), width))
-            self.assertEqual(blocks.rope_positions.max().item(), 15)
+            self.assertEqual(blocks.positions_in_sample.max().item(), 15)
             self.assertEqual(
-                blocks.diffusion_lengths.tolist(),
+                blocks.targets_per_denoising_block.tolist(),
                 ([width - 1] + [width] * (16 // width - 1)) * 2 + [1],
             )
             first_targets = blocks.target_to_input_index[batch.sample_offsets[:-1]]
@@ -123,7 +147,10 @@ class MixedBlocksTest(unittest.TestCase):
     @requires_cuda
     def test_mixed_logits_and_gradients(self) -> None:
         """Match AR next-token logits and each diffusion block with its real prefix."""
-        objective = MaskedBlockDenoising(LanguageModel(config(), vocab_size=264)).cuda()
+        objective = MaskedBlockDenoising(
+            LanguageModel(config(), vocab_size=264),
+            MaskedBlockDenoisingConfig(block_sizes=(1, 4, 8), noise_seed=0),
+        ).cuda()
         model = objective.model
         samples = [
             torch.tensor([1, 260, 261, 2]),
@@ -134,24 +161,17 @@ class MixedBlocksTest(unittest.TestCase):
         widths = torch.tensor([1, 4, 8, 8])
         batch = make_test_batch(samples)
         blocks = pack_mixed_blocks(batch, widths)
-        self.assertEqual(blocks.diffusion_lengths.tolist(), [3, 2, 7, 8, 1])
+        self.assertEqual(blocks.targets_per_denoising_block.tolist(), [3, 2, 7, 8, 1])
         scores = torch.arange(len(batch.target_ids)) % 2 == 0
         scores |= blocks.autoregressive
         blocks.input_ids[blocks.target_to_input_index[~scores]] = batch.target_ids[
             ~scores
         ]
-        prepared = DenoisingBatch(
-            input_ids=blocks.input_ids,
-            rope_positions=blocks.rope_positions,
-            visible_ranges=blocks.visible_ranges,
-            supervised_token_indices=blocks.target_to_input_index,
-            target_ids=batch.target_ids,
-            loss_weights=torch.ones_like(batch.target_ids, dtype=torch.float32),
-            num_targets=batch.num_targets,
-            tokens_by_source=batch.tokens_by_source,
-        )
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            logits = objective.prediction_logits(prepared.to("cuda")).float()
+            hidden_states = objective.encode_blocks(blocks)
+            logits = model.lm_head(
+                hidden_states[blocks.target_to_input_index.cuda()]
+            ).float()
         torch.testing.assert_close(
             logits[:3],
             batched_causal_logits(model, samples[0][None, :-1].cuda())[0],
@@ -190,22 +210,11 @@ class MixedBlocksTest(unittest.TestCase):
         """Use shifted clean inputs even for a continuation and an EOS-only tail."""
         samples = [torch.tensor([260, 261, 262, 2]), torch.tensor([1, 2])]
         batch = make_test_batch(samples)
-        before = torch.get_rng_state()
-        with patch(
-            "silt.objectives.masking.sample_block_sizes",
-            return_value=torch.tensor([1, 1]),
-        ):
-            prepared = build_denoising_batch(
-                batch,
-                batch_index=0,
-                seed=0,
-                block_sizes=(1, 4, 8),
-            )
-        torch.testing.assert_close(torch.get_rng_state(), before)
-        torch.testing.assert_close(prepared.input_ids, batch.input_ids)
-        torch.testing.assert_close(prepared.target_ids, batch.target_ids)
-        torch.testing.assert_close(prepared.supervised_token_indices, torch.arange(4))
-        torch.testing.assert_close(prepared.loss_weights, torch.ones(4))
+        blocks = pack_mixed_blocks(batch, torch.tensor([1, 1]))
+        torch.testing.assert_close(blocks.input_ids, batch.input_ids)
+        torch.testing.assert_close(blocks.target_to_input_index, torch.arange(4))
+        self.assertTrue(blocks.autoregressive.all())
+        self.assertEqual(blocks.targets_per_denoising_block.numel(), 0)
 
     def test_mixed_objective(self) -> None:
         """EOS is a real target, a padded suffix contributes no loss, and AR stays clean."""
@@ -214,42 +223,49 @@ class MixedBlocksTest(unittest.TestCase):
             torch.tensor([1, 261, 262, 263, 260, 2]),
             torch.tensor([1, 261, 2]),
         ]
+        model = LanguageModel(config(), vocab_size=264)
+        objective = MaskedBlockDenoising(
+            model, MaskedBlockDenoisingConfig(block_sizes=(1, 4, 8), noise_seed=0)
+        )
         with (
             patch(
-                "silt.objectives.masking.sample_block_sizes",
+                "silt.objectives.masked_block_denoising.sample_block_sizes",
                 return_value=torch.tensor([1, 4, 8]),
             ),
             patch(
-                "silt.objectives.masking.sample_timesteps",
-                return_value=torch.ones(3),
+                "silt.objectives.masking.sample_timesteps", return_value=torch.ones(3)
             ) as draw,
+            patch.object(
+                objective,
+                "encode_blocks",
+                side_effect=lambda blocks: torch.zeros(
+                    len(blocks.input_ids), model.config.n_embd
+                ),
+            ),
         ):
-            prepared = build_denoising_batch(
-                make_test_batch(samples),
-                batch_index=0,
-                seed=0,
-                block_sizes=(1, 4, 8),
-            )
+            loss = objective(make_test_batch(samples), batch_index=0)
         self.assertEqual(draw.call_args.args[0], 3)
-        torch.testing.assert_close(
-            prepared.target_ids, torch.cat([s[1:] for s in samples])
-        )
-        # Two AR targets, then three fully masked blocks of lengths 3, 2 and 2.
-        torch.testing.assert_close(
-            prepared.loss_weights, torch.tensor([1, 1] + [4 / 3] * 3 + [3 / 2] * 4)
-        )
+        # With uniform logits, the total is log(V) times two AR targets
+        # and the normalized contributions of blocks of lengths 3, 2 and 2.
+        expected = (2 + 4 + 3 + 3) * torch.tensor(
+            float(model.lm_head.out_features)
+        ).log()
+        torch.testing.assert_close(loss, expected)
 
     @requires_cuda
     def test_mixed_loss_and_gradients(self) -> None:
         """Compare a mixed batch with individual block and next-token predictions."""
-        objective = MaskedBlockDenoising(LanguageModel(config(), vocab_size=264)).cuda()
+        objective = MaskedBlockDenoising(
+            LanguageModel(config(), vocab_size=264),
+            MaskedBlockDenoisingConfig(block_sizes=(1, 4, 8), noise_seed=0),
+        ).cuda()
         model = objective.model
         sample = torch.tensor([1, 260, 261, 262, 263, 2])
         ar_sample = torch.tensor([1, 260, 2])
         samples = [sample, ar_sample, torch.tensor([1, 2])]
         with (
             patch(
-                "silt.objectives.masking.sample_block_sizes",
+                "silt.objectives.masked_block_denoising.sample_block_sizes",
                 return_value=torch.tensor([4, 1, 4]),
             ),
             patch(
@@ -258,13 +274,7 @@ class MixedBlocksTest(unittest.TestCase):
             ),
             torch.autocast("cuda", dtype=torch.bfloat16),
         ):
-            prepared = build_denoising_batch(
-                make_test_batch(samples),
-                batch_index=0,
-                seed=0,
-                block_sizes=(1, 4, 8),
-            )
-            actual = objective(prepared.to("cuda", non_blocking=True))
+            actual = objective(make_test_batch(samples), batch_index=0)
 
         # The first block reveals only 261. Its two masked targets have
         # weight 4/2. The next block predicts 263 and EOS at weight 3/2.

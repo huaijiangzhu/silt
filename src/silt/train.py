@@ -31,7 +31,7 @@ def evaluate(
         subtotal = torch.zeros((), device="cuda", dtype=torch.float64)
         size = 0
         for _, batch in batches:
-            subtotal += score(batch.to("cuda", non_blocking=True))
+            subtotal += score(batch)
             size += batch.num_targets
         source_loss = subtotal.item()
         by_source[source] = source_loss / size
@@ -71,7 +71,7 @@ def train(args: argparse.Namespace) -> None:
     tokenizer = data.tokenizer
     model = LanguageModel(config.model, vocab_size=tokenizer.vocab_size)
     objective = (
-        MaskedBlockDenoising(model)
+        MaskedBlockDenoising(model, config.objective)
         if isinstance(config.objective, MaskedBlockDenoisingConfig)
         else NextTokenPrediction(model)
     ).cuda()
@@ -110,7 +110,8 @@ def train(args: argparse.Namespace) -> None:
     start = interval_start = time.monotonic()
     total = torch.zeros((), device="cuda")
     count = 0
-    for step, batch in enumerate(data.training_batches(), 1):
+    for batch_index, batch in enumerate(data.training_batches()):
+        step = batch_index + 1
         n = batch.num_targets
         tokens_seen += n
         tokens_by_source.update(batch.tokens_by_source)
@@ -120,7 +121,7 @@ def train(args: argparse.Namespace) -> None:
         objective.train()
         optimizer.zero_grad(set_to_none=True)
         with torch.autocast("cuda", dtype=torch.bfloat16):
-            loss = objective(batch.to("cuda", non_blocking=True)) / n
+            loss = objective(batch, batch_index=batch_index) / n
         loss.backward()
         torch.nn.utils.clip_grad_norm_(objective.parameters(), config.max_grad_norm)
         optimizer.step()

@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 import torch
 from torch.utils.data import IterableDataset, Sampler
 
+from silt.data.packing import PackedBatch
 from silt.tokenizers import Tokenizer
 
 
@@ -59,7 +60,7 @@ class SampleReader:
 
 
 @dataclass(frozen=True, kw_only=True)
-class PackedDataset[T](IterableDataset[T]):
+class PackedDataset(IterableDataset[PackedBatch]):
     """Give each pass its own lazy source readers and batch iterator."""
 
     sources: Mapping[str, tuple[Sequence[str], Sampler[int] | range]] = field(
@@ -67,9 +68,9 @@ class PackedDataset[T](IterableDataset[T]):
     )
     tokenizer: Tokenizer
     max_targets_per_sample: int
-    read_batches: Callable[[Mapping[str, SampleReader]], Iterator[T]]
+    read_batches: Callable[[Mapping[str, SampleReader]], Iterator[PackedBatch]]
 
-    def __iter__(self) -> Iterator[T]:
+    def __iter__(self) -> Iterator[PackedBatch]:
         """Start fresh document cursors inside the worker."""
         readers = {}
         for name, (texts, document_sampler) in self.sources.items():

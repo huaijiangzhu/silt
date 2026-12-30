@@ -5,12 +5,14 @@ from dataclasses import asdict
 from unittest.mock import patch
 
 import torch
+from torch.nn import functional as F
 
+from silt.config import MaskedBlockDenoisingConfig, ModelConfig
 from silt.data import build_next_token_batch
+from silt.models import LanguageModel
+from silt.objectives import MaskedBlockDenoising
 from silt.objectives.block_attention import MASK_ID
 from silt.objectives.masking import (
-    DenoisingBatch,
-    build_denoising_batch,
     compute_denoising_loss_weights,
     sample_timestep_mask,
 )
@@ -55,24 +57,39 @@ class MaskingTest(unittest.TestCase):
             )
 
     def test_noise_depends_on_batch_index(self) -> None:
-        """Replay any batch without consuming the masks of earlier batches."""
-        samples = [torch.tensor([1, 260, 261, 262, 2])] * 40
+        """Replay a task without mutating the batch or advancing the model RNG."""
+        batch = make_test_batch([torch.tensor([1, 260, 261, 262, 2])] * 40)
+        original = asdict(batch)
+        config = ModelConfig(
+            n_layer=1, n_head=1, n_embd=16, context_length=8, dropout=0
+        )
+        objective = MaskedBlockDenoising(
+            LanguageModel(config, vocab_size=264),
+            MaskedBlockDenoisingConfig(block_sizes=(1, 4, 8), noise_seed=45),
+        )
+        before = torch.get_rng_state()
+        with patch.object(
+            objective,
+            "encode_blocks",
+            side_effect=lambda blocks: torch.zeros(
+                len(blocks.input_ids), config.n_embd
+            ),
+        ) as encode:
+            first = objective(batch, batch_index=800)
+            objective(batch, batch_index=0)
+            replay = objective(batch, batch_index=800)
 
-        def draw(index: int) -> DenoisingBatch:
-            return build_denoising_batch(
-                make_test_batch(samples),
-                batch_index=index,
-                block_sizes=(1, 4, 8),
-                seed=45,
-            )
+        expected, earlier, repeated = [
+            call.args[0].input_ids for call in encode.call_args_list
+        ]
+        self.assertFalse(torch.equal(earlier, expected))
+        torch.testing.assert_close(repeated, expected, rtol=0, atol=0)
+        torch.testing.assert_close(first, replay, rtol=0, atol=0)
+        torch.testing.assert_close(asdict(batch), original, rtol=0, atol=0)
+        torch.testing.assert_close(torch.get_rng_state(), before)
 
-        expected = draw(800)
-        earlier = draw(0)
-        self.assertFalse(torch.equal(earlier.input_ids, expected.input_ids))
-        torch.testing.assert_close(asdict(draw(800)), asdict(expected), rtol=0, atol=0)
-
-    def test_mixed_supervised_token_indices(self) -> None:
-        """Check AR, clean prefix, partially visible block and partial tail together."""
+    def test_mixed_targets_and_loss(self) -> None:
+        """Compare the objective against two AR targets and two partially filled blocks."""
         bos, eos = SpecialToken.BOS, SpecialToken.EOS
         batch = build_next_token_batch(
             {
@@ -80,36 +97,43 @@ class MaskingTest(unittest.TestCase):
                 "b": [torch.tensor([bos, 10, 11, 12, 13, eos])],
             }
         )
-        # Seed zero gives draws [0.496, 0.768, 0.088] for the
-        # first diffusion block. Only the second token remains visible.
+        config = ModelConfig(
+            n_layer=1, n_head=1, n_embd=16, context_length=8, dropout=0
+        )
+        model = LanguageModel(config, vocab_size=16)
+        objective = MaskedBlockDenoising(
+            model, MaskedBlockDenoisingConfig(block_sizes=(1, 4), noise_seed=0)
+        )
+        # Give every input a different hidden state so selecting a clean copy
+        # in place of its masked counterpart changes both the loss and gradient.
+        hidden = torch.eye(14, 16, requires_grad=True)
         with (
             patch(
-                "silt.objectives.masking.sample_block_sizes",
+                "silt.objectives.masked_block_denoising.sample_block_sizes",
                 return_value=torch.tensor([1, 4]),
             ),
             patch(
                 "silt.objectives.masking.sample_timesteps",
                 return_value=torch.tensor([0.5, 1.0]),
             ),
+            patch.object(objective, "encode_blocks", return_value=hidden) as encode,
         ):
-            prepared = build_denoising_batch(
-                batch,
-                batch_index=0,
-                seed=0,
-                block_sizes=(1, 4),
-            )
-
-        self.assertEqual(prepared.tokens_by_source, {"a": 2, "b": 5})
-        self.assertEqual(prepared.num_targets, 7)
+            actual = objective(batch, batch_index=0)
+        self.assertEqual(batch.tokens_by_source, {"a": 2, "b": 5})
+        self.assertEqual(batch.num_targets, 7)
         shifted = [bos, 8]
         clean_prefix = [bos, 10, 11, 12]
         noisy = [bos, MASK_ID, 11, MASK_ID]
         tail = [MASK_ID] * 4
         self.assertEqual(
-            prepared.input_ids.tolist(), shifted + clean_prefix + noisy + tail
+            encode.call_args.args[0].input_ids.tolist(),
+            shifted + clean_prefix + noisy + tail,
         )
-        self.assertEqual(
-            prepared.supervised_token_indices.tolist(), [0, 1, 7, 9, 10, 11]
+        logits = model.lm_head(hidden)
+        expected = F.cross_entropy(logits[:2], torch.tensor([8, eos]), reduction="sum")
+        expected += 4 * F.cross_entropy(logits[[7, 9]], torch.tensor([10, 12]))
+        expected += 3 * F.cross_entropy(logits[10:12], torch.tensor([13, eos]))
+        torch.testing.assert_close(actual, expected)
+        torch.testing.assert_close(
+            torch.autograd.grad(actual, hidden), torch.autograd.grad(expected, hidden)
         )
-        self.assertEqual(prepared.target_ids.tolist(), [8, eos, 10, 12, 13, eos])
-        self.assertEqual(prepared.loss_weights.tolist(), [1, 1, 2, 2, 1.5, 1.5])

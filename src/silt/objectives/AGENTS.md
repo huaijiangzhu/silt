@@ -1,13 +1,18 @@
 # Training objectives
 
-Both objectives wrap the same `LanguageModel` and return a summed loss.
+Both objectives accept a clean CPU `PackedBatch`, wrap the same
+`LanguageModel` and return a summed loss. Keep the inputs intact so the
+same batch can be scored by either objective. Each objective submits
+non-blocking transfers to the model device in the training process.
 `NextTokenPrediction` scores each shifted target including EOS. Use it for
 validation regardless of the training objective.
 
 ## Positions and visibility
 
 Build one FlexAttention `BlockMask` per batch on the training device.
-Pass `rope_positions` and `attention_mask` explicitly to the model.
+Pass `positions_in_sample` and `attention_mask` explicitly to the model.
+Positions count from zero in each sample. Packed indices address the
+concatenated input and are used for attention visibility and the LM head.
 
 `build_next_token_positions_and_attention_mask` derives each token's
 sample start from `PackedBatch.sample_offsets`. Subtract that start from
@@ -17,10 +22,10 @@ with the GPU for the output length.
 
 ## Masked block denoising
 
-`build_denoising_batch` consumes a clean `PackedBatch` in the CPU loader.
-Seed its generator with `objective.noise_seed` plus the batch index. Draw a
-width uniformly per sample. Width 1 keeps the shifted inputs and scores
-every target with weight one.
+`MaskedBlockDenoising.forward` constructs the blocks on CPU after the loader
+yields the clean batch. Seed a fresh generator with `objective.noise_seed`
+plus the zero-based batch index. Draw a width uniformly per sample. Width 1
+keeps the shifted inputs and scores every target with weight one.
 
 For wider blocks, draw an independent time t uniformly in (0, 1] per block.
 Mask each real target independently with probability t. Let L count eligible
@@ -36,9 +41,9 @@ zero loss. Divide the batch sum once by the original target count.
 `MaskedBlockDenoising` owns the input-only mask embedding. Replace
 `MASK_ID` with that vector before applying the Transformer. Keep it out of
 the tokenizer, output vocabulary and language model checkpoint. Project
-only the hidden states selected by `supervised_token_indices` through the
-shared LM head. Keep this one-dimensional index tensor aligned with
-`target_ids` and `loss_weights`.
+only the selected hidden states through the shared LM head. Select the
+hidden state indices, target IDs and weights in the same order. All three
+are local to this objective. Keep them out of the data pipeline.
 
 ## Block attention
 
@@ -47,8 +52,9 @@ clean A and noisy B′. The first position of both A and A′ is BOS or the
 carry token. Keep those copies separate so A′ cannot read clean answers
 through BOS. RoPE positions coincide for clean and noisy copies.
 
-`pack_mixed_blocks` prepares the positions and two visible ranges per
-query in the CPU worker. `build_block_denoising_attention_mask` uses those
-ranges to allow the clean prefix and the current block. Check the visibility rules
-on CPU and compare packed logits and gradients against individual clean
+`pack_mixed_blocks` starts each clean or corrupted copy at position zero.
+Use the position within the sample to find the clean prefix length and the
+packed index to find the current block. `build_block_denoising_attention_mask`
+allows attention to both ranges. Check the visibility rules on CPU and
+compare packed logits and gradients against individual clean
 prefixes on CUDA in `tests/test_mixed_blocks.py`.

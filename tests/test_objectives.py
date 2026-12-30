@@ -18,14 +18,13 @@ from torch.nn.attention.flex_attention import create_mask
 
 from benchmarks.attention import batched_causal_logits
 from silt.checkpoint import CheckpointManager
-from silt.config import ModelConfig, TrainingConfig
+from silt.config import MaskedBlockDenoisingConfig, ModelConfig, TrainingConfig
 from silt.generate import sample
 from silt.models import LanguageModel
 from silt.objectives import MaskedBlockDenoising, NextTokenPrediction
 from silt.objectives.attention_masks import (
     build_next_token_positions_and_attention_mask,
 )
-from silt.objectives.masking import build_denoising_batch
 from silt.tokenizers import UnicodeBPE
 from silt.train import train
 from tests import TINY_CONFIG_PATH, make_test_batch, requires_cuda, train_test_tokenizer
@@ -91,14 +90,21 @@ class ObjectivesTest(unittest.TestCase):
     def test_width_one_matches_next_token_prediction(self) -> None:
         """All width-one draws give the same NLL and gradients as pure AR."""
         model = make_model().cuda()
-        mixed = MaskedBlockDenoising(model)
+        mixed = MaskedBlockDenoising(
+            model, MaskedBlockDenoisingConfig(block_sizes=(1, 4), noise_seed=0)
+        )
         batch = make_test_batch(
             [torch.tensor([1, 260, 261, 2]), torch.tensor([262, 2])]
         )
-        prepared = build_denoising_batch(batch, batch_index=0, seed=0, block_sizes=(1,))
-        with torch.autocast("cuda", dtype=torch.bfloat16):
-            causal_loss = NextTokenPrediction(model)(batch.to("cuda"))
-            mixed_loss = mixed(prepared.to("cuda"))
+        with (
+            patch(
+                "silt.objectives.masked_block_denoising.sample_block_sizes",
+                return_value=torch.ones(2, dtype=torch.long),
+            ),
+            torch.autocast("cuda", dtype=torch.bfloat16),
+        ):
+            causal_loss = NextTokenPrediction(model)(batch)
+            mixed_loss = mixed(batch, batch_index=0)
         torch.testing.assert_close(mixed_loss, causal_loss)
         parameters = tuple(model.parameters())
         expected = torch.autograd.grad(causal_loss, parameters)
@@ -111,7 +117,9 @@ class ObjectivesTest(unittest.TestCase):
     @requires_cuda
     def test_no_masks(self) -> None:
         """An entirely clean minibatch has a differentiable zero loss."""
-        objective = MaskedBlockDenoising(make_model()).cuda()
+        objective = MaskedBlockDenoising(
+            make_model(), MaskedBlockDenoisingConfig(block_sizes=(4,), noise_seed=0)
+        ).cuda()
         samples = [torch.tensor([1, 260, 2])]
         with (
             patch(
@@ -120,13 +128,7 @@ class ObjectivesTest(unittest.TestCase):
             ),
             torch.autocast("cuda", dtype=torch.bfloat16),
         ):
-            prepared = build_denoising_batch(
-                make_test_batch(samples),
-                batch_index=0,
-                seed=0,
-                block_sizes=(4,),
-            )
-            loss = objective(prepared.to("cuda", non_blocking=True))
+            loss = objective(make_test_batch(samples), batch_index=0)
         self.assertEqual(loss.item(), 0)
         loss.backward()
         self.assertEqual(objective.mask_embedding.grad.norm().item(), 0)
@@ -135,12 +137,6 @@ class ObjectivesTest(unittest.TestCase):
         """Train the mask vector without growing the vocabulary or exporting it."""
         tokenizer = UnicodeBPE(list("abcd"), [])
         batch = make_test_batch([torch.tensor(tokenizer.encode("ab"))])
-        with patch(
-            "silt.objectives.masking.sample_timesteps", return_value=torch.ones(1)
-        ):
-            prepared = build_denoising_batch(
-                batch, batch_index=0, seed=0, block_sizes=(4,)
-            )
         for tied in (True, False):
             with self.subTest(tied=tied), TemporaryDirectory() as tmp:
                 preset = json.loads(TINY_CONFIG_PATH.read_text())
@@ -152,7 +148,7 @@ class ObjectivesTest(unittest.TestCase):
                 preset["model"]["tie_word_embeddings"] = tied
                 config = TrainingConfig.model_validate(preset)
                 model = LanguageModel(config.model, vocab_size=tokenizer.vocab_size)
-                objective = MaskedBlockDenoising(model)
+                objective = MaskedBlockDenoising(model, config.objective)
                 self.assertEqual(
                     set(objective.parameters()),
                     set(model.parameters()) | {objective.mask_embedding},
@@ -170,8 +166,16 @@ class ObjectivesTest(unittest.TestCase):
                         "silt.objectives.attention_masks.compiled_create_block_mask",
                         create_mask,
                     ),
+                    patch(
+                        "silt.objectives.masked_block_denoising.sample_block_sizes",
+                        return_value=torch.tensor([4]),
+                    ),
+                    patch(
+                        "silt.objectives.masking.sample_timesteps",
+                        return_value=torch.ones(1),
+                    ),
                 ):
-                    objective(prepared).backward()
+                    objective(batch, batch_index=0).backward()
                 optimizer.step()
                 self.assertFalse(torch.equal(before, objective.mask_embedding))
                 run = Path(tmp) / "run"

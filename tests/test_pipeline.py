@@ -17,7 +17,6 @@ from silt.config import PredefinedSplitConfig, TrainingConfig
 from silt.data import PackedBatch, TokenBudgetSampler
 from silt.data.pipeline import TrainingData, load_training_data
 from silt.data.splits import DocumentSplits
-from silt.objectives.masking import DenoisingBatch
 from silt.tokenizers import UnicodeBPE, save_tokenizer
 from tests import TINY_CONFIG_PATH
 
@@ -165,23 +164,12 @@ class TrainingDataTest(unittest.TestCase):
                     history.append(batch.tokens_by_source)
                     self.assertEqual(sum(batch.tokens_by_source.values()), 67)
                     self.assertEqual(batch.num_targets, 67)
-                    if mixed:
-                        self.assertIsInstance(batch, DenoisingBatch)
-                        self.assertLess(
-                            batch.rope_positions.max().item(),
-                            config.model.context_length,
-                        )
-                        self.assertEqual(
-                            batch.supervised_token_indices.shape, batch.target_ids.shape
-                        )
-                        self.assertEqual(
-                            batch.loss_weights.shape, batch.target_ids.shape
-                        )
-                    else:
-                        self.assertLessEqual(
-                            batch.sample_offsets.diff().max().item(),
-                            config.max_targets_per_sample,
-                        )
+                    self.assertIsInstance(batch, PackedBatch)
+                    self.assertLessEqual(
+                        batch.sample_offsets.diff().max().item(),
+                        config.max_targets_per_sample,
+                    )
+                    self.assertEqual(batch.input_ids.shape, batch.target_ids.shape)
                 self.assertEqual(len(history), 32)
                 draws.append(history)
             expected = TokenBudgetSampler(
@@ -343,18 +331,12 @@ class TrainingDataTest(unittest.TestCase):
                 config=TrainingConfig.model_validate(settings),
             )
         batches = list(data.validation_batches())
-        with patch(
-            "silt.objectives.masking.sample_block_sizes",
-            side_effect=AssertionError("validation must not sample block sizes"),
+        for (source, expected), (other, actual) in zip(
+            batches, mixed.validation_batches(), strict=True
         ):
-            for (source, expected), (other, actual) in zip(
-                batches, mixed.validation_batches(), strict=True
-            ):
-                self.assertEqual(source, other)
-                self.assertIsInstance(actual, PackedBatch)
-                torch.testing.assert_close(
-                    asdict(actual), asdict(expected), rtol=0, atol=0
-                )
+            self.assertEqual(source, other)
+            self.assertIsInstance(actual, PackedBatch)
+            torch.testing.assert_close(asdict(actual), asdict(expected), rtol=0, atol=0)
         self.assertEqual(
             [(s, b.num_targets) for s, b in batches],
             [("a", 120), ("b", 81)],
@@ -369,8 +351,8 @@ class TrainingDataTest(unittest.TestCase):
             [t for text in texts[1:] for t in tokenizer.encode(text)[1:]],
         )
 
-    def test_prefetched_denoising_batches(self) -> None:
-        """Prefetch preserves noisy training inputs and clean next-token validation."""
+    def test_prefetched_clean_batches(self) -> None:
+        """Prefetch always returns clean pairs, independent of the objective and its seed."""
         settings = TrainingConfig.model_validate_json(
             TINY_CONFIG_PATH.read_bytes()
         ).model_dump()
@@ -436,13 +418,13 @@ class TrainingDataTest(unittest.TestCase):
             self.assertIsNone(loader.call_args.kwargs["batch_size"])
         self.assertEqual(len(actual), 4)
         for batch, expected in zip(actual, reference.training_batches(), strict=True):
-            self.assertIsInstance(batch, DenoisingBatch)
+            self.assertIsInstance(batch, PackedBatch)
             self.assertEqual(batch.num_targets, config.tokens_per_batch)
             self.assertEqual(sum(batch.tokens_by_source.values()), batch.num_targets)
             torch.testing.assert_close(asdict(batch), asdict(expected), rtol=0, atol=0)
 
         # Interleave two fresh passes after exhausting the first one. Neither
-        # the document cursors nor the noise may depend on the order of reads.
+        # the document cursors nor the token pairs may depend on the order of reads.
         left, right = reference.training_batches(), reference.training_batches()
         for expected in actual:
             for stream in (left, right):
@@ -457,7 +439,8 @@ class TrainingDataTest(unittest.TestCase):
             [b.tokens_by_source for b in actual],
             [b.tokens_by_source for b in other_noise],
         )
-        self.assertFalse(torch.equal(actual[0].input_ids, other_noise[0].input_ids))
+        for left, right in zip(actual, other_noise, strict=True):
+            torch.testing.assert_close(asdict(left), asdict(right), rtol=0, atol=0)
 
         expected_pass = list(reference.validation_batches())
         for _ in range(2):

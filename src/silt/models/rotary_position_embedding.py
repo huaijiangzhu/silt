@@ -16,9 +16,9 @@ class RotaryPositionEmbedding(nn.Module):
         rotations = torch.polar(torch.ones_like(angles), angles)
         self.rotations = nn.Buffer(rotations, persistent=False)
 
-    def forward(self, rope_positions: torch.Tensor) -> torch.Tensor:
+    def forward(self, positions_in_sample: torch.Tensor) -> torch.Tensor:
         """Select rotations using sample-local RoPE positions."""
-        return self.rotations[rope_positions]
+        return self.rotations[positions_in_sample]
 
 
 def apply_rope(x: torch.Tensor, rotations: torch.Tensor) -> torch.Tensor:

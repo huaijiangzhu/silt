@@ -24,7 +24,7 @@ def build_next_token_positions_and_attention_mask(
     offsets = batch.sample_offsets
     # Giving the output size keeps repeat_interleave from reading a CUDA scalar.
     sample_starts = offsets[:-1].repeat_interleave(offsets.diff(), output_size=length)
-    rope_positions = torch.arange(length, device=offsets.device) - sample_starts
+    positions_in_sample = torch.arange(length, device=offsets.device) - sample_starts
 
     def compute_attention_mask_entry(
         _batch_index: torch.Tensor,
@@ -43,7 +43,7 @@ def build_next_token_positions_and_attention_mask(
         KV_LEN=length,
         device=offsets.device,
     )
-    return rope_positions, attention_mask
+    return positions_in_sample, attention_mask
 
 
 def build_block_denoising_attention_mask(visible_ranges: torch.Tensor) -> BlockMask:

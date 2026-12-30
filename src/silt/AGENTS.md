@@ -49,7 +49,11 @@ project root.
 
 Construct one `LanguageModel`. Wrap it in the selected objective for training.
 Optimize and clip the objective's parameters, which include the shared model.
+Give the objective a clean CPU `PackedBatch` and its zero-based batch index.
+Keep that index independent of worker prefetch and validation passes.
+Each objective transfers the tensors it needs to the model device.
 Divide its summed loss by the number of original targets once per batch.
+Keep the reported optimizer step one-based.
 
 For either objective, use `NextTokenPrediction` on clean validation inputs.
 Report token-weighted NLL overall and by source. Compute `val_perplexity`

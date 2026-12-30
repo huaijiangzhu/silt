@@ -21,16 +21,17 @@ class NextTokenPrediction(nn.Module):
 
     def prediction_logits(self, batch: PackedBatch) -> torch.Tensor:
         """Score every input position with a fresh causal prefix per sample."""
-        rope_positions, attention_mask = build_next_token_positions_and_attention_mask(
-            batch
+        positions_in_sample, attention_mask = (
+            build_next_token_positions_and_attention_mask(batch)
         )
         return self.model(
             batch.input_ids,
-            rope_positions=rope_positions,
+            positions_in_sample=positions_in_sample,
             attention_mask=attention_mask,
         )
 
-    def forward(self, batch: PackedBatch) -> torch.Tensor:
-        """Sum negative log probabilities so callers can weight by token count."""
+    def forward(self, batch: PackedBatch, *, batch_index: int = 0) -> torch.Tensor:
+        """Sum NLL over every clean pair. Target selection is independent of batch_index."""
+        batch = batch.to(self.model.token_embedding.weight.device, non_blocking=True)
         logits = self.prediction_logits(batch)
         return F.cross_entropy(logits, batch.target_ids, reduction="sum")

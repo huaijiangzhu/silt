@@ -22,7 +22,7 @@ def batched_causal_logits(
     length = input_ids.size(1)
     return model(
         input_ids,
-        rope_positions=torch.arange(length, device=input_ids.device),
+        positions_in_sample=torch.arange(length, device=input_ids.device),
         attention_mask=torch.ones(
             length, length, dtype=torch.bool, device=input_ids.device
         ).tril(),

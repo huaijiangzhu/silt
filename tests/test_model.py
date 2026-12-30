@@ -31,7 +31,7 @@ class LanguageModelTest(unittest.TestCase):
         rows = torch.tensor([[1, 4, 5], [1, 6, 7]])
         hidden = transformer(
             model.token_embedding(rows),
-            rope_positions=torch.arange(3),
+            positions_in_sample=torch.arange(3),
             attention_mask=torch.ones(3, 3, dtype=torch.bool).tril(),
         )
         self.assertEqual(hidden.shape, (2, 3, 16))
@@ -136,11 +136,11 @@ class LanguageModelTest(unittest.TestCase):
         inputs = torch.tensor([[1, 4], [1, 5]])
         mask = torch.ones(2, 2, dtype=torch.bool)
         with self.assertRaises(ValueError):
-            model(inputs, rope_positions=torch.arange(1), attention_mask=mask)
+            model(inputs, positions_in_sample=torch.arange(1), attention_mask=mask)
         with self.assertRaises(ValueError):
-            model(inputs, rope_positions=torch.arange(2), attention_mask=mask[:1])
+            model(inputs, positions_in_sample=torch.arange(2), attention_mask=mask[:1])
         with self.assertRaises(ValueError):
-            model(inputs[0], rope_positions=torch.arange(2), attention_mask=mask)
+            model(inputs[0], positions_in_sample=torch.arange(2), attention_mask=mask)
         with self.assertRaises(ValueError):
             next_token_logits(model, inputs[0])
 

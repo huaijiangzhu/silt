@@ -25,7 +25,7 @@ class TransformerTest(unittest.TestCase):
         ) as attention:
             transformer(
                 torch.randn(2, 5, config.n_embd),
-                rope_positions=torch.arange(5),
+                positions_in_sample=torch.arange(5),
                 attention_mask=mask,
             )
         masks = [call.kwargs["attn_mask"] for call in attention.call_args_list]
@@ -50,6 +50,6 @@ class TransformerTest(unittest.TestCase):
         hidden = x + block.attn(normalize(x), rotations, mask)
         hidden = hidden + block.mlp(normalize(hidden))
         torch.testing.assert_close(
-            model(x, rope_positions=torch.arange(2), attention_mask=mask),
+            model(x, positions_in_sample=torch.arange(2), attention_mask=mask),
             normalize(hidden),
         )
