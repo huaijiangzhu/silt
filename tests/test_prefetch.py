@@ -7,7 +7,7 @@ from multiprocessing import active_children
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, current_thread, main_thread
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import lance
 import numpy as np
@@ -16,7 +16,7 @@ import pyarrow as pa
 from silt.config import PredefinedSplitConfig, TrainingConfig
 from silt.data import PackedBatch, build_next_token_batch
 from silt.data.pipeline import DataLoader, load_training_data
-from silt.data.prefetch import BatchPrefetcher, prefetch_in_order
+from silt.data.prefetch import LoaderWorkers, prefetch_in_order
 from silt.data.splits import DocumentSplits
 from silt.tokenizers import UnicodeBPE, save_tokenizer
 from tests import TINY_CONFIG_PATH, make_test_loader
@@ -65,7 +65,7 @@ class PrefetchTest(unittest.TestCase):
             pa.table({"text": list("abcde")}), str(Path(tmp) / "test.lance")
         )
         tokenizer = UnicodeBPE(list("abcde"), [])
-        pool = BatchPrefetcher(
+        pool = LoaderWorkers(
             snapshot, tokenizer, workers=1, documents_per_task=1, depth=2
         )
         self.addCleanup(pool.close)
@@ -100,6 +100,41 @@ class PrefetchTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cannot encode fixture"):
             next(iter(data))
         self.assertEqual([b.num_targets for _, b in data.validation_batches()], [2])
+
+    def test_invalid_budget_fails_before_reading(self) -> None:
+        """A malformed sampler cannot partially consume a batch."""
+        config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
+        config.prefetch_depth = 0
+        config.tokens_per_batch = 2
+        tokenizer = UnicodeBPE(["a"], [])
+        tmp = self.enterContext(TemporaryDirectory())
+        snapshot = lance.write_dataset(
+            pa.table({"text": ["a"]}), str(Path(tmp) / "test.lance")
+        )
+        splits = DocumentSplits(
+            training={"a": np.array([0]), "b": np.array([0])}, validation={}
+        )
+        for allocation, error in [
+            ({"a": 1, "missing": 1}, "Unknown training source"),
+            ({"a": 3, "b": -1}, "nonnegative integer"),
+            ({"a": 1.5, "b": 0.5}, "nonnegative integer"),
+            ({"a": True, "b": True}, "nonnegative integer"),
+            ({"a": 1}, "expected 2"),
+        ]:
+            with (
+                self.subTest(allocation=allocation),
+                DataLoader(
+                    snapshot,
+                    tokenizer,
+                    splits,
+                    config,
+                    sample_token_budget=Mock(return_value=allocation),
+                ) as loader,
+                patch.object(tokenizer, "encode") as encode,
+                self.assertRaisesRegex(ValueError, error),
+            ):
+                next(iter(loader))
+            encode.assert_not_called()
 
     def test_packing_and_early_exit(self) -> None:
         """Pause the consumer with full buffers and exit without exhausting its iterator."""

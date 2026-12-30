@@ -61,7 +61,15 @@ samples and attention rules to the [training objectives](../objectives/AGENTS.md
 
 ## Positional sampling
 
-`TokenBudgetSampler.sample(batch_index)` sorts the selected sources by name
+Pass a function or bound method as `sample_token_budget` to `load_training_data`
+or `DataLoader` to customize the training mixture. It receives a zero-based
+batch index and returns a mapping from training sources to nonnegative
+integer target counts totaling `tokens_per_batch`. Omitted sources get zero.
+The packing thread can call it ahead of training, and every new iterator
+starts at zero. Keep the result deterministic by index. Validation bypasses
+this policy.
+
+By default, `TokenBudgetSampler` sorts the selected sources by name
 and normalizes their relative weights. Draw the counts for a complete batch
 with one multinomial draw over `tokens_per_batch` targets. Seed each draw
 with the source selection seed and the zero-based batch index. The allocation
@@ -83,7 +91,9 @@ draw and token offset per source at the last consumed batch, excluding prefetch.
 
 ## CPU prefetch
 
-One process pool serves all active sources and both splits. Each worker opens
+`LoaderWorkers.prefetch` advances the batch iterator in a background thread
+when prefetching is enabled. One process pool serves all active sources and
+both splits. Each worker opens
 the pinned version once and reads the `text` column for a batch of row numbers.
 Return separate token ID lists in draw order. Each source has its own bounded
 queue of futures. Only consumption submits another request, so a full buffer

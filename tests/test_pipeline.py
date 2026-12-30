@@ -62,6 +62,65 @@ class TrainingDataTest(unittest.TestCase):
             for _, batch in validation:
                 self.assertEqual(batch.target_ids.tolist(), tokenizer.encode("a")[1:])
 
+    def test_custom_source_budgets(self) -> None:
+        """Alternate sources deterministically across training and validation passes."""
+        tmp = self.enterContext(TemporaryDirectory())
+        path = Path(tmp) / "documents.lance"
+        lance.write_dataset(
+            pa.table(
+                {
+                    "source": ["a", "b", "a"],
+                    "text": ["abcdefgh", "hgfedcba", "v"],
+                    "source_split": ["train", "train", "validation"],
+                }
+            ),
+            str(path),
+        )
+        config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
+        config.split = PredefinedSplitConfig(type="predefined")
+        config.tokenizer = Path(tmp)
+        config.tokens_per_batch = 2
+        config.max_training_tokens = 8
+        config.tokenization_workers = 1
+        tokenizer = UnicodeBPE(list("abcdefghv"), [])
+        save_tokenizer(tokenizer, config.tokenizer / "tokenizer.json")
+
+        def alternate_sources(batch_index: int) -> dict[str, int]:
+            """Give the full budget to one source at a time."""
+            return {"a" if batch_index % 2 == 0 else "b": 2}
+
+        for depth in (0, 2):
+            config.prefetch_depth = depth
+            with (
+                self.subTest(depth=depth),
+                load_training_data(
+                    path,
+                    source="all",
+                    version=1,
+                    config=config,
+                    sample_token_budget=alternate_sources,
+                ) as loader,
+            ):
+                for _ in range(2):
+                    stream = iter(loader)
+                    batches = [next(stream)]
+                    [(source, validation)] = loader.validation_batches()
+                    self.assertEqual(source, "a")
+                    self.assertEqual(
+                        validation.target_ids.tolist(), tokenizer.encode("v")[1:]
+                    )
+                    batches.extend(stream)
+                    self.assertEqual(
+                        [batch.tokens_by_source for batch in batches],
+                        [{"a": 2}, {"b": 2}] * 2,
+                    )
+                    for batch, text in zip(
+                        batches, ("ab", "hg", "cd", "fe"), strict=True
+                    ):
+                        self.assertEqual(
+                            batch.target_ids.tolist(), tokenizer.encode(text)[1:-1]
+                        )
+
     def test_online_tokenization(self) -> None:
         """A long draw feeds successive batches without touching another source or validation."""
         config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
