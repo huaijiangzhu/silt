@@ -6,11 +6,11 @@ allowlist ignores new presets by default.
 
 `configs/tokenizer.json` is the standalone `TokenizerTrainingConfig` preset.
 It defines Unicode BPE settings and a split policy. Each source contributes
-equally to BPE fitting, independently of `token_mixture`. Model presets reference
+equally to BPE fitting, independently of `token_mixture`. Training presets reference
 a fitted tokenizer directory via `tokenizer`. Resolve relative directories
 from the working directory.
 
-Keep one model preset per training objective. Name the file after `model.type`.
+Keep one preset per training objective. The `model` section defines the architecture.
 The CLI defaults to `configs/autoregressive.json`. Both presets use four
 layers, four heads, width 128, a 256-token context and BF16 on CUDA.
 Each run targets 50 million tokens with 2,048 targets per training batch.
@@ -62,10 +62,8 @@ passes. `num_threads` controls PyTorch CPU operations in the training process.
 Both presets evaluate every 10 million targets and at the final update.
 Adjust `eval_interval_tokens` for shorter runs.
 
-The `seeds` object names the model, DataLoader, source selection, document
-order and diffusion noise streams. Both presets share the same values so
-you can switch objectives without changing the data seeds. Only mixed
-training reads `diffusion_noise`. Derive each source's document seed from
+The `seeds` object names the model, DataLoader, source selection and document
+order streams. Both presets share these seeds. Derive each source's document seed from
 `document_order` and its UTF-8 name. Adding another source can change the
 mixture without renumbering the original document streams.
 
@@ -77,12 +75,11 @@ For a fresh holdout set `split` to
 This draws from eligible training rows and leaves the published validation
 and test sets unused. Pin the snapshot and source selection for comparisons.
 
-Set `model.type` to `autoregressive` or `mixed_block_diffusion`.
-Use `configs/mixed_block_diffusion.json` for mixed training. Set
-`training_block_sizes` to a nonempty list of distinct positive integers
-that divide `context_length`. Width 1 selects next-token prediction.
-Choose a width above 1 from the same list for `tokens_per_block`, the
-generation width. Validation always scores next-token predictions. A list
-with one width trains at that fixed size. Diffusion settings are immutable after parsing.
+Set `objective.type` to `next_token_prediction` or `masked_block_denoising`.
+Only the second takes `objective.noise_seed` and `objective.block_sizes`.
+Use distinct positive integers that divide `model.context_length`. Include
+at least one width above 1. Width 1 trains on shifted next tokens.
+The mixed preset draws uniformly from 1, 4 and 8. These widths only apply
+to training. Both presets use causal next-token likelihood for validation.
 
-See [masking and loss](../src/silt/AGENTS.md#mixed-block-diffusion).
+See [training objectives](../src/silt/objectives/AGENTS.md).

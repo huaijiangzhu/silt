@@ -3,59 +3,20 @@
 import torch
 from torch import nn
 from torch.nn import functional as F
-from torch.nn.attention.flex_attention import (
-    BlockMask,
-    create_block_mask,
-    flex_attention,
-)
+from torch.nn.attention.flex_attention import BlockMask, flex_attention
 
-from silt.config import TransformerConfig
-from silt.data import SequencePacking
-from silt.data.diffusion import BlockPacking
+from silt.config import ModelConfig
 from silt.models.rotary_position_embedding import apply_rope
 
 type AttentionMask = torch.Tensor | BlockMask
 
-compiled_create_block_mask = torch.compile(
-    create_block_mask, dynamic=True, fullgraph=True
-)
 compiled_flex_attention = torch.compile(flex_attention, dynamic=True, fullgraph=True)
-
-
-def build_batched_attention_mask(
-    position_ids: torch.Tensor, tokens_per_block: int
-) -> torch.Tensor:
-    """Let each token see its own block and every preceding block.
-
-    BOS is position zero in the first block. With one token per block the mask is lower triangular.
-    """
-    block_ids = position_ids // tokens_per_block
-    return block_ids[:, None] >= block_ids[None, :]
-
-
-def build_packed_attention_mask(packing: SequencePacking | BlockPacking) -> BlockMask:
-    """Build one mask shared by all attention heads and Transformer layers."""
-
-    def visible(
-        batch: torch.Tensor, head: torch.Tensor, query: torch.Tensor, key: torch.Tensor
-    ) -> torch.Tensor:
-        return packing.allows_attention(query, key)
-
-    length = packing.position_ids.numel()
-    return compiled_create_block_mask(
-        visible,
-        B=1,
-        H=1,
-        Q_LEN=length,
-        KV_LEN=length,
-        device=packing.position_ids.device,
-    )
 
 
 class FullAttention(nn.Module):
     """Apply the supplied visibility mask to all attention heads."""
 
-    def __init__(self, config: TransformerConfig) -> None:
+    def __init__(self, config: ModelConfig) -> None:
         """Project queries, keys and values together, then mix the heads."""
         super().__init__()
         width = config.n_embd

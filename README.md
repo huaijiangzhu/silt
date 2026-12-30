@@ -36,17 +36,19 @@ uv run --locked silt-generate runs/silt-001 --count 5
 ```
 
 Train the [tokenizer](configs/tokenizer.json) once. Omit `--source` on
-`silt-train-tokenizer` to give all sources equal weight. Both model presets load
+`silt-train-tokenizer` to give all sources equal weight. Both training presets load
 `tokenizers/silt-v1` from the working directory. To reuse another vocabulary,
-set `tokenizer` in your model preset to the directory containing `tokenizer.json`.
+set `tokenizer` in your training preset to the directory containing `tokenizer.json`.
 
 The default sync includes local archiving dependencies. On a training-only host,
 add `--no-group archive` to both `uv sync` and `uv run`.
 
 Use `--source` with one or more training labels or `all` for all training sources.
-Pin a snapshot with `--version`. Training defaults to [autoregressive](configs/autoregressive.json).
-For [mixed block diffusion](configs/mixed_block_diffusion.json), pass
-`--config configs/mixed_block_diffusion.json`.
+Pin a snapshot with `--version`. Training defaults to
+[next-token prediction](configs/autoregressive.json). To mix in
+[masked block denoising](configs/mixed_block_diffusion.json), pass
+`--config configs/mixed_block_diffusion.json`. Both presets train the same
+language model and use autoregressive validation and generation.
 
 Generation uses the best validation checkpoint by default. Add
 `--checkpoint last` to sample from the final training step. Keep fitted tokenizers, run files

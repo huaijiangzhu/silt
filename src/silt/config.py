@@ -17,8 +17,8 @@ Seed = Annotated[int, Field(ge=0, lt=2**63, strict=True)]
 BlockSize = Annotated[int, Field(strict=True, gt=0)]
 
 
-class TransformerConfig(BaseModel):
-    """Share Transformer settings across model families."""
+class ModelConfig(BaseModel):
+    """Describe the language model independently of the training objective."""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     n_layer: PositiveInt
@@ -40,45 +40,31 @@ class TransformerConfig(BaseModel):
         return self
 
 
-class AutoregressiveConfig(TransformerConfig):
-    """Predict the next token using causal attention."""
+class NextTokenPredictionConfig(BaseModel, frozen=True, extra="forbid"):
+    """Predict the next token at every input position."""
 
-    type: Literal["autoregressive"] = "autoregressive"
-
-    @property
-    def max_targets_per_sample(self) -> int:
-        """Every input predicts the next token, including the final input."""
-        return self.context_length
+    type: Literal["next_token_prediction"] = "next_token_prediction"
 
 
-class MixedBlockDiffusionConfig(TransformerConfig, frozen=True):
-    """Train at sampled widths, score causal prefixes and denoise at one generation width."""
+class MaskedBlockDenoisingConfig(BaseModel, frozen=True, extra="forbid"):
+    """Mix clean next-token prediction at width one with wider masked blocks."""
 
-    type: Literal["mixed_block_diffusion"] = "mixed_block_diffusion"
-    noise_type: Literal["masked"] = "masked"
-    tokens_per_block: int = Field(strict=True, gt=1)
-    training_block_sizes: tuple[BlockSize, ...] = Field(min_length=1)
-
-    @property
-    def max_targets_per_sample(self) -> int:
-        """The first block includes BOS or a carry token that is never predicted."""
-        return self.context_length - 1
+    type: Literal["masked_block_denoising"] = "masked_block_denoising"
+    block_sizes: tuple[BlockSize, ...] = Field(min_length=1)
+    noise_seed: Seed
 
     @model_validator(mode="after")
-    def validate_training_widths(self) -> Self:
-        """Keep draws uniform and rounded training blocks within the context."""
-        widths = self.training_block_sizes
-        if len(set(widths)) != len(widths):
-            raise ValueError("training_block_sizes must be unique")
-        if any(self.context_length % width for width in widths):
-            raise ValueError("training block sizes must divide context_length")
-        if self.tokens_per_block not in widths:
-            raise ValueError("Choose a training width above one for generation")
+    def validate_block_sizes(self) -> Self:
+        """Give each distinct width equal probability and include a denoising task."""
+        if len(set(self.block_sizes)) != len(self.block_sizes):
+            raise ValueError("block_sizes must be unique")
+        if max(self.block_sizes) == 1:
+            raise ValueError("Masked block denoising requires a width above one")
         return self
 
 
-ModelConfig = Annotated[
-    AutoregressiveConfig | MixedBlockDiffusionConfig,
+ObjectiveConfig = Annotated[
+    NextTokenPredictionConfig | MaskedBlockDenoisingConfig,
     Field(discriminator="type"),
 ]
 
@@ -159,7 +145,6 @@ class TrainingSeeds(BaseModel):
     data_loader: Seed
     source_selection: Seed
     document_order: Seed
-    diffusion_noise: Seed
 
 
 class TrainingConfig(BaseModel):
@@ -168,6 +153,7 @@ class TrainingConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     tokenizer: Path
     model: ModelConfig
+    objective: ObjectiveConfig
     split: SplitConfig
     precision: Literal["fp32", "bf16"]
     max_training_tokens: PositiveInt
@@ -186,6 +172,22 @@ class TrainingConfig(BaseModel):
     token_mixture: dict[str, Annotated[float, Field(strict=True, gt=0)]] = Field(
         default_factory=dict
     )
+
+    @property
+    def max_targets_per_sample(self) -> int:
+        """Reserve the first position for BOS or a carry token when denoising."""
+        if isinstance(self.objective, MaskedBlockDenoisingConfig):
+            return self.model.context_length - 1
+        return self.model.context_length
+
+    @model_validator(mode="after")
+    def validate_block_alignment(self) -> Self:
+        """Keep rounded blocks, including their conditioning token, in context."""
+        if isinstance(self.objective, MaskedBlockDenoisingConfig) and any(
+            self.model.context_length % width for width in self.objective.block_sizes
+        ):
+            raise ValueError("block_sizes must divide model.context_length")
+        return self
 
     @property
     def training_steps(self) -> int:

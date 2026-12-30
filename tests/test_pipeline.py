@@ -15,7 +15,6 @@ from torch.utils.data import DataLoader
 
 from silt.config import PredefinedSplitConfig, TrainingConfig
 from silt.data import PackedBatch, TokenBudgetSampler
-from silt.data.diffusion import DenoisingBatch
 from silt.data.pipeline import TrainingData, load_training_data
 from silt.data.splits import DocumentSplits
 from silt.tokenizers import UnicodeBPE, save_tokenizer
@@ -148,12 +147,12 @@ class TrainingDataTest(unittest.TestCase):
             draws = []
             for mixed in (False, True):
                 if mixed:
-                    base["model"].update(
-                        type="mixed_block_diffusion",
-                        context_length=16,
-                        tokens_per_block=4,
-                        training_block_sizes=[1, 4, 8],
-                    )
+                    base["model"]["context_length"] = 16
+                    base["objective"] = {
+                        "type": "masked_block_denoising",
+                        "noise_seed": 45,
+                        "block_sizes": [1, 4, 8],
+                    }
                     base["document_selection"]["default"] = {
                         "type": "downsample_duplicates",
                         "exponent": 1.0,
@@ -165,23 +164,12 @@ class TrainingDataTest(unittest.TestCase):
                     history.append(batch.tokens_by_source)
                     self.assertEqual(sum(batch.tokens_by_source.values()), 67)
                     self.assertEqual(batch.num_targets, 67)
-                    self.assertLess(
-                        batch.packing.position_ids.max().item(),
-                        config.model.context_length,
+                    self.assertIsInstance(batch, PackedBatch)
+                    self.assertLessEqual(
+                        batch.sample_offsets.diff().max().item(),
+                        config.max_targets_per_sample,
                     )
-                    if mixed:
-                        self.assertIsInstance(batch, DenoisingBatch)
-                        self.assertEqual(
-                            batch.prediction_slots.shape, batch.target_ids.shape
-                        )
-                        self.assertEqual(
-                            batch.loss_weights.shape, batch.target_ids.shape
-                        )
-                    else:
-                        self.assertLessEqual(
-                            batch.packing.sample_offsets.diff().max().item(),
-                            config.model.max_targets_per_sample,
-                        )
+                    self.assertEqual(batch.input_ids.shape, batch.target_ids.shape)
                 self.assertEqual(len(history), 32)
                 draws.append(history)
             expected = TokenBudgetSampler(
@@ -215,10 +203,8 @@ class TrainingDataTest(unittest.TestCase):
             self.assertEqual(left.tokens_by_source, right.tokens_by_source)
             torch.testing.assert_close(left.input_ids, right.input_ids)
             torch.testing.assert_close(left.target_ids, right.target_ids)
-            self.assertGreater(
-                len(right.packing.sample_offsets), len(left.packing.sample_offsets)
-            )
-            self.assertLessEqual(right.packing.sample_offsets.diff().max().item(), 13)
+            self.assertGreater(len(right.sample_offsets), len(left.sample_offsets))
+            self.assertLessEqual(right.sample_offsets.diff().max().item(), 13)
 
     def test_target_ratios(self) -> None:
         """A short and a long source contribute the requested share of real targets."""
@@ -333,11 +319,11 @@ class TrainingDataTest(unittest.TestCase):
             save_tokenizer(tokenizer, Path(tmp) / "tokenizer.json")
             data = load_training_data(path, source="all", version=1, config=config)
             settings = config.model_dump()
-            settings["model"].update(
-                type="mixed_block_diffusion",
-                tokens_per_block=4,
-                training_block_sizes=[1, 4, 8],
-            )
+            settings["objective"] = {
+                "type": "masked_block_denoising",
+                "noise_seed": 45,
+                "block_sizes": [1, 4, 8],
+            }
             mixed = load_training_data(
                 path,
                 source="all",
@@ -345,44 +331,36 @@ class TrainingDataTest(unittest.TestCase):
                 config=TrainingConfig.model_validate(settings),
             )
         batches = list(data.validation_batches())
-        with patch(
-            "silt.data.diffusion.masking.sample_block_sizes",
-            side_effect=AssertionError("validation must not sample block sizes"),
+        for (source, expected), (other, actual) in zip(
+            batches, mixed.validation_batches(), strict=True
         ):
-            for (source, expected), (other, actual) in zip(
-                batches, mixed.validation_batches(), strict=True
-            ):
-                self.assertEqual(source, other)
-                self.assertIsInstance(actual, PackedBatch)
-                torch.testing.assert_close(
-                    asdict(actual), asdict(expected), rtol=0, atol=0
-                )
+            self.assertEqual(source, other)
+            self.assertIsInstance(actual, PackedBatch)
+            torch.testing.assert_close(asdict(actual), asdict(expected), rtol=0, atol=0)
         self.assertEqual(
             [(s, b.num_targets) for s, b in batches],
             [("a", 120), ("b", 81)],
         )
         for source, batch in batches:
             self.assertEqual(batch.tokens_by_source, {source: batch.num_targets})
-        self.assertEqual(
-            batches[0][1].packing.sample_offsets.tolist(), [0, 40, 80, 120]
-        )
-        self.assertEqual(batches[1][1].packing.sample_offsets.tolist(), [0, 64, 81])
+        self.assertEqual(batches[0][1].sample_offsets.tolist(), [0, 40, 80, 120])
+        self.assertEqual(batches[1][1].sample_offsets.tolist(), [0, 64, 81])
         targets = torch.cat([b.target_ids for _, b in batches])
         self.assertEqual(
             targets.tolist(),
             [t for text in texts[1:] for t in tokenizer.encode(text)[1:]],
         )
 
-    def test_prefetched_denoising_batches(self) -> None:
-        """Prefetch preserves noisy training inputs and clean next-token validation."""
+    def test_prefetched_clean_batches(self) -> None:
+        """Prefetch always returns clean pairs, independent of the objective and its seed."""
         settings = TrainingConfig.model_validate_json(
             TINY_CONFIG_PATH.read_bytes()
         ).model_dump()
-        settings["model"].update(
-            type="mixed_block_diffusion",
-            tokens_per_block=4,
-            training_block_sizes=[1, 4, 8],
-        )
+        settings["objective"] = {
+            "type": "masked_block_denoising",
+            "noise_seed": 45,
+            "block_sizes": [1, 4, 8],
+        }
         settings["split"] = {"type": "predefined"}
         settings["document_selection"]["default"] = {
             "type": "downsample_duplicates",
@@ -416,7 +394,7 @@ class TrainingDataTest(unittest.TestCase):
             config.prefetch_depth = 0
             reference = load_training_data(path, source="all", version=1, config=config)
 
-            settings["seeds"]["diffusion_noise"] = 123
+            settings["objective"]["noise_seed"] = 123
             settings["prefetch_depth"] = 0
             changed = load_training_data(
                 path,
@@ -440,13 +418,13 @@ class TrainingDataTest(unittest.TestCase):
             self.assertIsNone(loader.call_args.kwargs["batch_size"])
         self.assertEqual(len(actual), 4)
         for batch, expected in zip(actual, reference.training_batches(), strict=True):
-            self.assertIsInstance(batch, DenoisingBatch)
+            self.assertIsInstance(batch, PackedBatch)
             self.assertEqual(batch.num_targets, config.tokens_per_batch)
             self.assertEqual(sum(batch.tokens_by_source.values()), batch.num_targets)
             torch.testing.assert_close(asdict(batch), asdict(expected), rtol=0, atol=0)
 
         # Interleave two fresh passes after exhausting the first one. Neither
-        # the document cursors nor the noise may depend on the order of reads.
+        # the document cursors nor the token pairs may depend on the order of reads.
         left, right = reference.training_batches(), reference.training_batches()
         for expected in actual:
             for stream in (left, right):
@@ -461,7 +439,8 @@ class TrainingDataTest(unittest.TestCase):
             [b.tokens_by_source for b in actual],
             [b.tokens_by_source for b in other_noise],
         )
-        self.assertFalse(torch.equal(actual[0].input_ids, other_noise[0].input_ids))
+        for left, right in zip(actual, other_noise, strict=True):
+            torch.testing.assert_close(asdict(left), asdict(right), rtol=0, atol=0)
 
         expected_pass = list(reference.validation_batches())
         for _ in range(2):

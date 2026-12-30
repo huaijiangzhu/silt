@@ -11,7 +11,7 @@ from safetensors import safe_open
 from silt.checkpoint import CheckpointManager
 from silt.config import TrainingConfig
 from silt.generate import sample
-from silt.models import AutoregressiveModel
+from silt.models import LanguageModel
 from silt.tokenizers import UnicodeBPE, load_tokenizer, save_tokenizer
 from tests import TINY_CONFIG_PATH
 
@@ -40,9 +40,7 @@ class CheckpointTest(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             run = Path(tmp) / "run"
             store = CheckpointManager.create(run, config, tokenizer, {})
-            model = AutoregressiveModel(
-                store.model_config, vocab_size=tokenizer.vocab_size
-            )
+            model = LanguageModel(store.model_config, vocab_size=tokenizer.vocab_size)
             store.save_model(model, name="best", step=1)
             (run / "config.json").write_text(
                 json.dumps({"model": config.model.model_dump()})
@@ -58,9 +56,7 @@ class CheckpointTest(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             run = Path(tmp) / "run"
             store = CheckpointManager.create(run, config, tokenizer, {})
-            model = AutoregressiveModel(
-                store.model_config, vocab_size=tokenizer.vocab_size
-            )
+            model = LanguageModel(store.model_config, vocab_size=tokenizer.vocab_size)
             store.save_model(model, name="best", step=2)
             with torch.no_grad():
                 model.lm_head.weight.add_(1)

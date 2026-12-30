@@ -1,7 +1,6 @@
 {
   "tokenizer": "tokenizers/silt-v1",
   "model": {
-    "type": "autoregressive",
     "n_layer": 2,
     "n_head": 2,
     "n_embd": 32,
@@ -10,6 +9,9 @@
     "rope_theta": 10000,
     "tie_word_embeddings": true,
     "attention_dropout": 0.0
+  },
+  "objective": {
+    "type": "next_token_prediction"
   },
   "split": {
     "type": "random",
@@ -27,8 +29,7 @@
     "model": 42,
     "data_loader": 42,
     "source_selection": 43,
-    "document_order": 46,
-    "diffusion_noise": 45
+    "document_order": 46
   },
   "learning_rate": 0.001,
   "min_learning_rate": 0.0001,

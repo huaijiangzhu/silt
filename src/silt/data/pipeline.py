@@ -1,4 +1,4 @@
-"""Choose sampling, packing and noise policies for one training run."""
+"""Choose sampling and packing policies for one training run."""
 
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -8,16 +8,9 @@ from pathlib import Path
 import torch
 from torch.utils.data import DataLoader
 
-from silt.config import (
-    DuplicateDownsamplingConfig,
-    MixedBlockDiffusionConfig,
-    TrainingConfig,
-)
-from silt.data import ModelBatch
-from silt.data.collator import build_next_token_batch
+from silt.config import DuplicateDownsamplingConfig, TrainingConfig
 from silt.data.dataset import PackedDataset, SampleReader
-from silt.data.diffusion import build_denoising_batch
-from silt.data.packing import PackedBatch
+from silt.data.packing import PackedBatch, build_next_token_batch
 from silt.data.sampler import (
     ShuffledSampler,
     TokenBudgetSampler,
@@ -29,32 +22,17 @@ from silt.tokenizers import Tokenizer, load_tokenizer
 
 
 def read_training_batches(
-    readers: Mapping[str, SampleReader], *, config: TrainingConfig, mask_id: int
-) -> Iterator[ModelBatch]:
-    """Allocate the full target budget before fetching any samples or applying noise."""
-    sampler = TokenBudgetSampler(
-        {name: config.token_mixture.get(name, 1.0) for name in readers},
-        tokens_per_batch=config.tokens_per_batch,
-        seed=config.seeds.source_selection,
-    )
-    for batch_index in range(config.training_steps):
+    readers: Mapping[str, SampleReader], *, sampler: TokenBudgetSampler, steps: int
+) -> Iterator[PackedBatch]:
+    """Fill each budget with clean, independently shifted input and target pairs."""
+    for batch_index in range(steps):
         token_budget_by_source = sampler.sample(batch_index)
         samples_by_source = {
             name: readers[name].read_samples(budget, split_to_fit=True)
             for name, budget in token_budget_by_source.items()
             if budget
         }
-        batch = build_next_token_batch(samples_by_source)
-        if isinstance(config.model, MixedBlockDiffusionConfig):
-            yield build_denoising_batch(
-                batch,
-                batch_index=batch_index,
-                mask_id=mask_id,
-                block_sizes=config.model.training_block_sizes,
-                seed=config.seeds.diffusion_noise,
-            )
-        else:
-            yield batch
+        yield build_next_token_batch(samples_by_source)
 
 
 def read_validation_batches(
@@ -84,7 +62,7 @@ class TrainingData:
         }
 
     @cached_property
-    def training_dataset(self) -> PackedDataset[ModelBatch]:
+    def training_dataset(self) -> PackedDataset:
         """Prepare each source's static sampling policy once per snapshot."""
         config = self.config
         sources = {}
@@ -97,17 +75,22 @@ class TrainingData:
                 select_indices = downsample_duplicates(texts, policy.exponent)
             sources[name] = texts, ShuffledSampler(len(texts), seed, select_indices)
 
+        sampler = TokenBudgetSampler(
+            {name: config.token_mixture.get(name, 1.0) for name in sources},
+            tokens_per_batch=config.tokens_per_batch,
+            seed=config.seeds.source_selection,
+        )
         return PackedDataset(
             sources=sources,
             tokenizer=self.tokenizer,
-            max_targets_per_sample=config.model.max_targets_per_sample,
+            max_targets_per_sample=config.max_targets_per_sample,
             read_batches=partial(
-                read_training_batches, config=config, mask_id=self.tokenizer.vocab_size
+                read_training_batches, sampler=sampler, steps=config.training_steps
             ),
         )
 
-    def training_batches(self) -> Iterator[ModelBatch]:
-        """Create an independent iterator with position-based selection and noise."""
+    def training_batches(self) -> Iterator[PackedBatch]:
+        """Start a fresh pass over clean training pairs with deterministic sampling."""
         return iter(self.create_dataloader(self.training_dataset))
 
     def validation_batches(self) -> Iterator[tuple[str, PackedBatch]]:
@@ -132,9 +115,9 @@ class TrainingData:
         )
         return self.create_dataloader(dataset, persistent=True)
 
-    def create_dataloader[T](
-        self, dataset: PackedDataset[T], *, persistent: bool = False
-    ) -> DataLoader[T]:
+    def create_dataloader(
+        self, dataset: PackedDataset, *, persistent: bool = False
+    ) -> DataLoader[PackedBatch]:
         """Prefetch complete token-budgeted batches without advancing the model RNG."""
         depth = self.config.prefetch_depth
         return DataLoader(

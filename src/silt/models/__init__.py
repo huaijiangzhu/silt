@@ -1,26 +1,7 @@
-"""Construct the model selected by the training preset or checkpoint."""
+"""The language model and its shared Transformer components."""
 
-from silt.config import AutoregressiveConfig, ModelConfig
 from silt.models.attention import FullAttention
-from silt.models.autoregressive import AutoregressiveModel
-from silt.models.diffusion import DiffusionModel
+from silt.models.language_model import LanguageModel
 from silt.models.transformer import Transformer, TransformerBlock
 
-type LanguageModel = AutoregressiveModel | DiffusionModel
-
-__all__ = [
-    "AutoregressiveModel",
-    "DiffusionModel",
-    "FullAttention",
-    "LanguageModel",
-    "Transformer",
-    "TransformerBlock",
-    "build_model",
-]
-
-
-def build_model(config: ModelConfig, *, vocab_size: int) -> LanguageModel:
-    """Use the fitted tokenizer size for both input and output tables."""
-    if isinstance(config, AutoregressiveConfig):
-        return AutoregressiveModel(config, vocab_size=vocab_size)
-    return DiffusionModel(config, vocab_size=vocab_size)
+__all__ = ["FullAttention", "LanguageModel", "Transformer", "TransformerBlock"]

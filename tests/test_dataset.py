@@ -79,9 +79,7 @@ class DocumentPackingTest(unittest.TestCase):
             )
             while samples := reader.read_samples(3, split_to_fit=False):
                 batch = make_test_batch(samples)
-                self.assertLessEqual(
-                    batch.packing.sample_offsets.diff().max().item(), 2
-                )
+                self.assertLessEqual(batch.sample_offsets.diff().max().item(), 2)
                 self.assertLessEqual(batch.target_ids.numel(), 3)
                 for a, b in zip(batch.input_ids.tolist(), batch.target_ids.tolist()):
                     if a == SpecialToken.BOS:

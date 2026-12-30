@@ -36,7 +36,7 @@ EOS. A repeated draw encodes the document again.
 ## Shared loading pipeline
 
 Choose the split-specific policies in `pipeline.py`. Keep sampling, packing,
-collation and masking independent of the split. `PackedDataset` is the only
+and collation independent of the split. `PackedDataset` is the only
 PyTorch dataset. Pair each source's rows with a restartable index sampler.
 Inside `__iter__`, map indices to text, tokenize lazily and create a fresh
 `SampleReader` per source. Each reader retains the unfinished document
@@ -46,7 +46,9 @@ Each sample holds one conditioning token followed by its targets. At a cut,
 carry the last target into the next sample as input. Never insert BOS or EOS
 at a cut. `build_next_token_batch` shifts the samples from all selected
 sources independently, then concatenates the inputs and labels once.
-Each sample restarts positions and has its own attention segment.
+`PackedBatch` contains those flat token arrays, per-source target counts
+and `sample_offsets` including the exclusive end. Leave positions within
+samples and attention rules to the [training objectives](../objectives/AGENTS.md).
 
 ## Positional sampling
 
@@ -79,7 +81,7 @@ Use `DataLoader(batch_size=None)` because each item is a complete batch.
 Use one PyTorch worker per loader when prefetching. Additional workers would
 duplicate the ordered stream without explicit sharding. Cache the static
 selection probabilities in the training dataset. Keep loader seeds independent
-of the model RNG. Submit non-blocking transfers on the current CUDA stream.
+of the model RNG. Prefetch clean CPU batches for both training and validation.
 
 Training produces exactly `training_steps` batches so prefetching cannot
 advance past the final update. Count only consumed targets toward the budget.
@@ -92,23 +94,14 @@ the validation worker between evaluations and finish one pass before the next.
 
 With `split_to_fit=False`, defer a whole sample if it would overflow a
 nonempty batch. Keep the final partial batch. If the training budget is
-smaller than one sample, evaluate that sample on its own. Both models score
+smaller than one sample, evaluate that sample on its own. Both training presets score
 clean causal inputs with up to `context_length` targets per sample.
 Include every target, including EOS, in the NLL.
 
-## Mixed block batches
+## Training batches
 
-`pack_mixed_blocks` in `diffusion/blocks.py` maps each original target to one
-prediction slot. Split before drawing widths, reserving the first of
-`context_length` positions for BOS or a carry token. Width 1 keeps the
-shifted input stream. At larger widths keep position zero visible inside
-the first block and exclude it from masking and loss. Never borrow text
-from another sample to fill a tail.
-See [block attention](../models/AGENTS.md#block-diffusion).
-
-`build_denoising_batch` in `diffusion/masking.py` starts from a shifted
-`PackedBatch`. Seed the local noise generator using the diffusion seed and
-batch index. Sample widths and draw noise only for real diffusion targets.
-A partial block with one token still uses its sampled width.
-Only width 1 receives AR supervision. Keep the prediction slots,
-labels and weights in identical order. See `tests/test_masking.py`.
+Both readers yield only `PackedBatch`. Use the supplied limit on targets
+per sample. Keep all objective-specific transformations in the training
+process. The worker only needs the source readers, budget sampler and step
+count for a training pass. Changing the noise seed must leave every field
+of the clean batch unchanged.
