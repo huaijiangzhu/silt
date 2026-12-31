@@ -70,6 +70,12 @@ including continuations of a long document. The denoising objective uses
 and append the exclusive end. Keep attention rules in the
 [training objectives](../objectives/AGENTS.md).
 
+`PackedBatch.to()` and `batch.create_buffer(device)` share the same set of
+tensor fields. Allocate each buffer tensor with the shape and dtype of the
+corresponding tensor in the first batch. `buffer.copy_from(batch)` reuses
+storage and returns a view with the current metadata and fresh lazy offsets.
+Use the view only until the next copy.
+
 ## Positional sampling
 
 Pass a function or bound method as `sample_token_budget` to `load_training_data`

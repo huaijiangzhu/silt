@@ -1,7 +1,7 @@
 """Pack shifted pairs and record the boundaries between independent samples."""
 
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, fields, replace
 from functools import cached_property
 from typing import Self
 
@@ -74,14 +74,49 @@ class PackedBatch:
         (starts,) = torch.where(self.positions_in_sample == 0)
         return torch.cat((starts, starts.new_tensor([self.num_targets])))
 
+    def _tensor_fields(self) -> Iterator[tuple[str, torch.Tensor]]:
+        """Visit stored tensors only, excluding metadata and cached properties."""
+        for item in fields(self):
+            value = getattr(self, item.name)
+            if isinstance(value, torch.Tensor):
+                yield item.name, value
+
     def to(self, device: str | torch.device, *, non_blocking: bool = False) -> Self:
-        """Transfer the token pairs and their positions together."""
-        return type(self)(
-            self.input_ids.to(device, non_blocking=non_blocking),
-            self.target_ids.to(device, non_blocking=non_blocking),
-            self.positions_in_sample.to(device, non_blocking=non_blocking),
-            self.tokens_by_source,
+        """Transfer the stored tensors and retain this batch's metadata."""
+        tensors = {
+            name: tensor.to(device, non_blocking=non_blocking)
+            for name, tensor in self._tensor_fields()
+        }
+        return replace(self, **tensors)
+
+    def create_buffer(self, device: str | torch.device) -> "PackedBatchBuffer":
+        """Allocate reusable storage matching this batch's tensor shapes and dtypes."""
+        return PackedBatchBuffer(
+            {
+                name: torch.empty_like(tensor, device=device)
+                for name, tensor in self._tensor_fields()
+            }
         )
+
+
+@dataclass(frozen=True)
+class PackedBatchBuffer:
+    """Reuse tensor storage while keeping source counts and offsets local to each batch."""
+
+    tensors: dict[str, torch.Tensor]
+
+    def copy_from(self, batch: PackedBatch) -> PackedBatch:
+        """Return a batch backed by this buffer until the next copy."""
+        for name, destination in self.tensors.items():
+            source = getattr(batch, name)
+            # copy_ otherwise permits broadcasting and silent dtype conversions.
+            if source.shape != destination.shape or source.dtype != destination.dtype:
+                raise ValueError(
+                    f"{name} must match the buffer shape {tuple(destination.shape)} "
+                    f"and dtype {destination.dtype}"
+                )
+            destination.copy_(source, non_blocking=True)
+        return replace(batch, **self.tensors)
 
 
 def build_next_token_batch(

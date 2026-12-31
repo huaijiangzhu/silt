@@ -1,15 +1,17 @@
 import itertools
 import unittest
 from collections import Counter
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import call, patch
 
 import lance
 import pyarrow as pa
+import torch
 
 from silt.config import RandomSplitConfig
-from silt.data import SampleReader, build_next_token_batch
+from silt.data import PackedBatch, SampleReader, build_next_token_batch
 from silt.data.documents import read_texts
 from silt.data.splits import load_document_splits
 from silt.tokenizers import SpecialToken, UnicodeBPE
@@ -144,3 +146,60 @@ class DocumentPackingTest(unittest.TestCase):
             )
             targets = [token for sample in first + second for token in sample[1:]]
             self.assertEqual(targets, [token for doc in docs for token in doc[1:]])
+
+
+class PackedBatchBufferTest(unittest.TestCase):
+    """Check fixed tensor storage across batches with changing sample layouts."""
+
+    def test_reuse_storage_with_fresh_metadata(self) -> None:
+        """Source counts and cached boundaries must follow the current contents."""
+        first = build_next_token_batch({"a": [[1, 3, 2], [1, 4, 2]]})
+        second = build_next_token_batch({"b": [[1, 4, 5, 6, 2]]})
+        self.assertEqual(first.sample_offsets.tolist(), [0, 2, 4])
+        buffer = first.create_buffer("cpu")
+        staged = buffer.copy_from(first)
+        self.assertEqual(staged.sample_offsets.tolist(), [0, 2, 4])
+        self.assertEqual(staged.tokens_by_source, {"a": 4})
+
+        updated = buffer.copy_from(second)
+        for name in ("input_ids", "target_ids", "positions_in_sample"):
+            tensor = getattr(updated, name)
+            self.assertEqual(tensor.data_ptr(), getattr(staged, name).data_ptr())
+            self.assertNotEqual(tensor.data_ptr(), getattr(first, name).data_ptr())
+            torch.testing.assert_close(tensor, getattr(second, name))
+        self.assertEqual(updated.tokens_by_source, {"b": 4})
+        self.assertEqual(updated.sample_offsets.tolist(), [0, 4])
+        self.assertEqual(first.positions_in_sample.tolist(), [0, 1, 0, 1])
+
+    def test_buffer_inherits_tensor_layout(self) -> None:
+        """An additional tensor needs no manual entry in either transfer path."""
+
+        @dataclass(frozen=True, kw_only=True)
+        class ExtendedBatch(PackedBatch):
+            extra_tensor: torch.Tensor
+
+        batch = make_test_batch([[1, 3, 2]])
+        extended = ExtendedBatch(
+            batch.input_ids,
+            batch.target_ids,
+            batch.positions_in_sample,
+            extra_tensor=torch.ones(2, 3, dtype=torch.float64),
+        )
+        buffer = extended.create_buffer("cpu")
+        staged = buffer.copy_from(extended)
+        torch.testing.assert_close(staged.extra_tensor, extended.extra_tensor)
+        self.assertNotEqual(
+            staged.extra_tensor.data_ptr(), extended.extra_tensor.data_ptr()
+        )
+        self.assertEqual(extended.to("meta").extra_tensor.device.type, "meta")
+
+    def test_reject_broadcasting_and_dtype_changes(self) -> None:
+        """A reusable buffer must preserve the layout of its template."""
+        batch = make_test_batch([[1, 3, 2]])
+        buffer = batch.create_buffer("cpu")
+        with self.assertRaisesRegex(ValueError, "input_ids"):
+            buffer.copy_from(replace(batch, input_ids=batch.input_ids[:1]))
+        with self.assertRaisesRegex(ValueError, "positions_in_sample"):
+            buffer.copy_from(
+                replace(batch, positions_in_sample=batch.positions_in_sample.long())
+            )

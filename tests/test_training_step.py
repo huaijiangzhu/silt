@@ -7,43 +7,12 @@ import torch
 from silt.config import TrainingConfig
 from silt.models import LanguageModel
 from silt.objectives import NextTokenPrediction
-from silt.training_step import BatchBuffer, TrainingStep
+from silt.training_step import TrainingStep
 from tests import TINY_CONFIG_PATH, make_test_batch, requires_cuda
 
 
 class TrainingStepTest(unittest.TestCase):
     """Cover input changes, capture, learning-rate scheduling and replay."""
-
-    def test_batch_buffer(self) -> None:
-        """Copy new layouts without reallocating or padding sample boundaries."""
-        buffer = BatchBuffer(4, torch.device("cpu"))
-        addresses = (
-            buffer.input_ids.data_ptr(),
-            buffer.target_ids.data_ptr(),
-            buffer.positions_in_sample.data_ptr(),
-        )
-        for samples, positions in [
-            ([[1, 3, 2], [1, 4, 2]], [0, 1, 0, 1]),
-            ([[1, 4, 5, 6, 2]], [0, 1, 2, 3]),
-            ([[1, 2]] * 4, [0, 0, 0, 0]),
-        ]:
-            batch = make_test_batch(samples)
-            staged = buffer.copy_from(batch)
-            self.assertEqual(
-                (
-                    staged.input_ids.data_ptr(),
-                    staged.target_ids.data_ptr(),
-                    staged.positions_in_sample.data_ptr(),
-                ),
-                addresses,
-            )
-            self.assertEqual(staged.tokens_by_source, batch.tokens_by_source)
-            self.assertEqual(staged.positions_in_sample.tolist(), positions)
-            self.assertEqual(staged.positions_in_sample.dtype, torch.int32)
-            torch.testing.assert_close(staged.input_ids, batch.input_ids)
-            torch.testing.assert_close(staged.target_ids, batch.target_ids)
-        with self.assertRaisesRegex(ValueError, "full training batch"):
-            buffer.copy_from(make_test_batch([[1, 2]]))
 
     @requires_cuda
     def test_independent_captures(self) -> None:
@@ -86,6 +55,13 @@ class TrainingStepTest(unittest.TestCase):
         reference = TrainingStep(eager, config)
         config.use_cuda_graph = True
         replay = TrainingStep(captured, config)
+        with self.assertRaisesRegex(ValueError, "full training batch"):
+            replay(
+                make_test_batch([[1, 2]]),
+                batch_index=0,
+                learning_rate=config.learning_rate,
+            )
+        self.assertIsNone(replay.cuda_graph.batch_buffer)
         eager_losses, replay_losses = [], []
         for index, size in enumerate((4, 8, 16, 1, 32, 2, 8, 4)):
             samples = [

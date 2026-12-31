@@ -8,34 +8,8 @@ from functools import wraps
 import torch
 
 from silt.config import TrainingConfig
-from silt.data import PackedBatch
+from silt.data.packing import PackedBatch, PackedBatchBuffer
 from silt.objectives import MaskedBlockDenoising, NextTokenPrediction
-
-
-class BatchBuffer:
-    """Keep the three packed arrays at the same addresses across updates."""
-
-    def __init__(self, tokens_per_batch: int, device: torch.device) -> None:
-        """Allocate exactly one entry per target in each array."""
-        self.input_ids = torch.empty(tokens_per_batch, dtype=torch.long, device=device)
-        self.target_ids = torch.empty_like(self.input_ids)
-        self.positions_in_sample = torch.empty(
-            tokens_per_batch, dtype=torch.int32, device=device
-        )
-
-    def copy_from(self, batch: PackedBatch) -> PackedBatch:
-        """Refresh the arrays and return a view valid until the next copy."""
-        if batch.num_targets != self.target_ids.numel():
-            raise ValueError("CUDA graph replay requires a full training batch")
-        self.input_ids.copy_(batch.input_ids, non_blocking=True)
-        self.target_ids.copy_(batch.target_ids, non_blocking=True)
-        self.positions_in_sample.copy_(batch.positions_in_sample, non_blocking=True)
-        return PackedBatch(
-            self.input_ids,
-            self.target_ids,
-            self.positions_in_sample,
-            batch.tokens_by_source,
-        )
 
 
 class TrainingGraph:
@@ -43,13 +17,23 @@ class TrainingGraph:
 
     def __init__(self, config: TrainingConfig) -> None:
         """Use real training updates to initialize kernels and lazy AdamW state."""
-        device = torch.device("cuda")
-        self.batch_buffer = BatchBuffer(config.tokens_per_batch, device)
-        self.learning_rate_buffer = torch.empty((), device=device)
+        self.device = torch.device("cuda")
+        self.tokens_per_batch = config.tokens_per_batch
+        self.batch_buffer: PackedBatchBuffer | None = None
+        self.learning_rate_buffer = torch.empty((), device=self.device)
         self.loss_buffer: torch.Tensor | None = None
-        self.capture_stream = torch.cuda.Stream(device=device)
+        self.capture_stream = torch.cuda.Stream(device=self.device)
         self.graph = torch.cuda.CUDAGraph()
         self.warmup_steps_remaining = 3
+
+    def stage_inputs(self, batch: PackedBatch, learning_rate: float) -> PackedBatch:
+        """Use the first full batch as the template for all subsequent updates."""
+        if batch.num_targets != self.tokens_per_batch:
+            raise ValueError("CUDA graph replay requires a full training batch")
+        if self.batch_buffer is None:
+            self.batch_buffer = batch.create_buffer(self.device)
+        self.learning_rate_buffer.fill_(learning_rate)
+        return self.batch_buffer.copy_from(batch)
 
 
 def capture_cuda_graph(
@@ -72,8 +56,7 @@ def capture_cuda_graph(
                 self, batch, batch_index=batch_index, learning_rate=learning_rate
             )
 
-        batch = state.batch_buffer.copy_from(batch)
-        state.learning_rate_buffer.fill_(learning_rate)
+        batch = state.stage_inputs(batch, learning_rate)
         if state.warmup_steps_remaining:
             training_stream = torch.cuda.current_stream()
             state.capture_stream.wait_stream(training_stream)

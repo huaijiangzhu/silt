@@ -65,9 +65,10 @@ as the exponential of `val_loss`. Select checkpoints by overall NLL.
 
 Keep forward, backward, clipping and fused AdamW together in `TrainingStep`.
 Decorate `TrainingStep.__call__` with `@capture_cuda_graph`. Each AR step
-with replay enabled owns its graph, stream and buffers. Copy the input IDs,
-target IDs, positions within each sample and scheduled learning rate into
-those buffers before each update. Each array has one entry per target.
+with replay enabled owns its graph, stream and buffers. Use the first full
+batch to create the buffer with `batch.create_buffer(device)`. Keep batch
+field names and dtypes in the data layer. Before each update, refresh the
+buffer with `copy_from(batch)` and set the scheduled learning rate separately.
 Run the same update eagerly when replay is disabled.
 
 The first three updates warm up the capture stream using real batches.
