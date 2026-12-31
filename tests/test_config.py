@@ -40,6 +40,21 @@ class ConfigTest(unittest.TestCase):
             with self.assertRaises(ValidationError):
                 TrainingConfig.model_validate(values)
 
+    def test_cuda_graph_requires_fixed_shape_training(self) -> None:
+        """Reject dynamic denoising batches and non-boolean execution settings."""
+        settings = json.loads(TINY_CONFIG_PATH.read_text())
+        settings["use_cuda_graph"] = True
+        self.assertTrue(TrainingConfig.model_validate(settings).use_cuda_graph)
+        with self.assertRaisesRegex(ValidationError, "use_cuda_graph"):
+            TrainingConfig.model_validate({**settings, "use_cuda_graph": "false"})
+        settings["objective"] = {
+            "type": "masked_block_denoising",
+            "block_sizes": [1, 4],
+            "noise_seed": 45,
+        }
+        with self.assertRaisesRegex(ValidationError, "next_token_prediction"):
+            TrainingConfig.model_validate(settings)
+
     def test_training_seeds(self) -> None:
         """Require an explicit integer seed for every training stream."""
         preset = json.loads(TINY_CONFIG_PATH.read_text())

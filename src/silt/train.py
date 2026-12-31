@@ -16,6 +16,7 @@ from silt.config import MaskedBlockDenoisingConfig, TrainingConfig
 from silt.data.dataloader import DataLoader, load_training_data
 from silt.models import LanguageModel
 from silt.objectives import MaskedBlockDenoising, NextTokenPrediction
+from silt.training_step import TrainingStep
 
 
 @torch.no_grad()
@@ -95,21 +96,8 @@ def train_model(args: argparse.Namespace, loader: DataLoader) -> None:
         },
     )
     print("cuda", params, "parameters", loader.document_counts, flush=True)
-    optimizer = torch.optim.AdamW(
-        [
-            {
-                "params": [p for p in objective.parameters() if p.ndim >= 2],
-                "weight_decay": config.weight_decay,
-            },
-            {
-                "params": [p for p in objective.parameters() if p.ndim < 2],
-                "weight_decay": 0.0,
-            },
-        ],
-        lr=config.learning_rate,
-        betas=config.betas,
-        fused=True,
-    )
+    objective.train()
+    update = TrainingStep(objective, config)
     best = float("inf")
     tokens_seen = 0
     tokens_by_source: Counter[str] = Counter()
@@ -123,23 +111,15 @@ def train_model(args: argparse.Namespace, loader: DataLoader) -> None:
         tokens_seen += n
         tokens_by_source.update(batch.tokens_by_source)
         lr = learning_rate(config, tokens_seen)
-        for group in optimizer.param_groups:
-            group["lr"] = lr
-        objective.train()
-        optimizer.zero_grad(set_to_none=True)
-        with torch.autocast("cuda", dtype=torch.bfloat16):
-            loss = objective(batch, batch_index=batch_index) / n
-        loss.backward()
-        torch.nn.utils.clip_grad_norm_(objective.parameters(), config.max_grad_norm)
-        optimizer.step()
-
-        total += loss.detach() * n
+        loss = update(batch, batch_index=batch_index, learning_rate=lr)
+        total += loss * n
         count += n
         if tokens_seen >= next_eval or step == config.training_steps:
             train_loss = total.item() / count
             elapsed = time.monotonic() - interval_start
             with torch.autocast("cuda", dtype=torch.bfloat16):
                 val, by_source = evaluate(model, loader)
+            objective.train()
             record = {
                 "step": step,
                 "objective": config.objective.type,

@@ -1,7 +1,8 @@
 """Pack shifted pairs and record the boundaries between independent samples."""
 
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from functools import cached_property
 from typing import Self
 
 import torch
@@ -55,11 +56,11 @@ class SampleReader:
 
 @dataclass(frozen=True)
 class PackedBatch:
-    """Each sample spans sample_offsets[i] through sample_offsets[i + 1] exclusive."""
+    """Aligned next-token pairs and input positions, restarting at zero per sample."""
 
     input_ids: torch.Tensor
     target_ids: torch.Tensor
-    sample_offsets: torch.Tensor
+    positions_in_sample: torch.Tensor
     tokens_by_source: dict[str, int] = field(default_factory=dict)
 
     @property
@@ -67,14 +68,54 @@ class PackedBatch:
         """Count original next-token targets, including EOS."""
         return self.target_ids.numel()
 
+    @cached_property
+    def sample_offsets(self) -> torch.Tensor:
+        """Recover boundaries on demand for CPU block construction."""
+        (starts,) = torch.where(self.positions_in_sample == 0)
+        return torch.cat((starts, starts.new_tensor([self.num_targets])))
+
+    def named_tensors(self) -> Iterator[tuple[str, torch.Tensor]]:
+        """Yield the tensors used for device transfers and reusable buffers."""
+        yield "input_ids", self.input_ids
+        yield "target_ids", self.target_ids
+        yield "positions_in_sample", self.positions_in_sample
+
     def to(self, device: str | torch.device, *, non_blocking: bool = False) -> Self:
-        """Transfer the token pairs and sample boundaries together."""
-        return type(self)(
-            self.input_ids.to(device, non_blocking=non_blocking),
-            self.target_ids.to(device, non_blocking=non_blocking),
-            self.sample_offsets.to(device, non_blocking=non_blocking),
-            self.tokens_by_source,
+        """Transfer the stored tensors and retain this batch's metadata."""
+        tensors = {
+            name: tensor.to(device, non_blocking=non_blocking)
+            for name, tensor in self.named_tensors()
+        }
+        return replace(self, **tensors)
+
+    def create_buffer(self, device: str | torch.device) -> "PackedBatchBuffer":
+        """Allocate reusable storage matching this batch's tensor shapes and dtypes."""
+        return PackedBatchBuffer(
+            {
+                name: torch.empty_like(tensor, device=device)
+                for name, tensor in self.named_tensors()
+            }
         )
+
+
+@dataclass(frozen=True)
+class PackedBatchBuffer:
+    """Reuse tensor storage while keeping source counts and offsets local to each batch."""
+
+    tensors: dict[str, torch.Tensor]
+
+    def copy_from(self, batch: PackedBatch) -> PackedBatch:
+        """Return a batch backed by this buffer until the next copy."""
+        for name, source in batch.named_tensors():
+            destination = self.tensors[name]
+            # copy_ otherwise permits broadcasting and silent dtype conversions.
+            if source.shape != destination.shape or source.dtype != destination.dtype:
+                raise ValueError(
+                    f"{name} must match the buffer shape {tuple(destination.shape)} "
+                    f"and dtype {destination.dtype}"
+                )
+            destination.copy_(source, non_blocking=True)
+        return replace(batch, **self.tensors)
 
 
 def build_next_token_batch(
@@ -87,20 +128,20 @@ def build_next_token_batch(
     """
     inputs = []
     targets = []
-    offsets = [0]
+    positions_in_sample = []
     tokens_by_source = {}
     for source, samples in samples_by_source.items():
         start = len(targets)
         for sample in samples:
             inputs.extend(sample[:-1])
             targets.extend(sample[1:])
-            offsets.append(len(targets))
+            positions_in_sample.extend(range(len(sample) - 1))
         if len(targets) > start:
             tokens_by_source[source] = len(targets) - start
 
     return PackedBatch(
         input_ids=torch.tensor(inputs, dtype=torch.long),
         target_ids=torch.tensor(targets, dtype=torch.long),
-        sample_offsets=torch.tensor(offsets, dtype=torch.long),
+        positions_in_sample=torch.tensor(positions_in_sample, dtype=torch.int32),
         tokens_by_source=tokens_by_source,
     )
