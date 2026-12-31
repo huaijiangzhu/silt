@@ -8,8 +8,8 @@ from tempfile import TemporaryDirectory
 import torch
 from safetensors import safe_open
 
-from silt.checkpoint import CheckpointManager
-from silt.config import TrainingConfig
+from silt.checkpoint import CheckpointManager, initialize_model
+from silt.config import CheckpointInitialization, TrainingConfig
 from silt.generate import sample
 from silt.models import LanguageModel
 from silt.tokenizers import UnicodeBPE, load_tokenizer, save_tokenizer
@@ -18,6 +18,44 @@ from tests import TINY_CONFIG_PATH
 
 class CheckpointTest(unittest.TestCase):
     """Check fitted tokenizers independently of any training data."""
+
+    def test_initialize_from_checkpoint(self) -> None:
+        """Load the selected weights without advancing the RNG beyond fresh initialization."""
+        config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
+        tokenizer = UnicodeBPE(["甲", "乙"], [])
+        run = Path(self.enterContext(TemporaryDirectory())) / "base"
+        store = CheckpointManager.create(run, config, tokenizer, {})
+        model = initialize_model(config, tokenizer)
+        store.save_model(model, name="best", step=3)
+        with torch.no_grad():
+            model.token_embedding.weight.add_(1)
+        store.save_model(model, name="last", step=5)
+
+        torch.manual_seed(7)
+        initialize_model(config, tokenizer)
+        expected_rng = torch.get_rng_state()
+        for name in ("best", "last"):
+            config.initialization = CheckpointInitialization(run=run, checkpoint=name)
+            torch.manual_seed(7)
+            actual = initialize_model(config, tokenizer)
+            self.assertTrue(torch.equal(torch.get_rng_state(), expected_rng))
+            self.assertIs(actual.lm_head.weight, actual.token_embedding.weight)
+            torch.testing.assert_close(
+                actual.state_dict(), store.load_model(name).state_dict()
+            )
+
+    def test_reject_incompatible_initialization(self) -> None:
+        """Catch semantic mismatches even when every weight has the expected shape."""
+        config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
+        tokenizer = UnicodeBPE(["甲", "乙"], [])
+        run = Path(self.enterContext(TemporaryDirectory())) / "base"
+        CheckpointManager.create(run, config, tokenizer, {})
+        config.initialization = CheckpointInitialization(run=run)
+        with self.assertRaisesRegex(ValueError, "Tokenizer"):
+            initialize_model(config, UnicodeBPE(["乙", "甲"], []))
+        config.model.rope_theta *= 2
+        with self.assertRaisesRegex(ValueError, "Model configuration"):
+            initialize_model(config, tokenizer)
 
     def test_standalone_tokenizer(self) -> None:
         """Round-trip BPE from its standalone file."""

@@ -6,7 +6,7 @@ from typing import Self
 
 from safetensors.torch import load_file, save_file
 
-from silt.config import ModelConfig, TrainingConfig
+from silt.config import ModelConfig, RandomInitialization, TrainingConfig
 from silt.models import LanguageModel
 from silt.tokenizers import Tokenizer, load_tokenizer, save_tokenizer
 
@@ -81,3 +81,20 @@ class CheckpointManager:
         with (self.run / "metrics.jsonl").open("a", encoding="utf-8") as log:
             print(line, file=log)
         print(line, flush=True)
+
+
+def initialize_model(config: TrainingConfig, tokenizer: Tokenizer) -> LanguageModel:
+    """Initialize only the language model, leaving all training state fresh."""
+    initialization = config.initialization
+    if isinstance(initialization, RandomInitialization):
+        return LanguageModel(config.model, vocab_size=tokenizer.vocab_size)
+
+    source = CheckpointManager(initialization.run)
+    # Tensor shapes alone cannot detect a changed head count, RoPE or token order.
+    if source.model_config != config.model:
+        raise ValueError(
+            "Model configuration differs from the initialization checkpoint"
+        )
+    if source.tokenizer.state_dict() != tokenizer.state_dict():
+        raise ValueError("Tokenizer differs from the initialization checkpoint")
+    return source.load_model(initialization.checkpoint)

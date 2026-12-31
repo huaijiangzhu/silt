@@ -5,9 +5,11 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from silt.config import (
+    CheckpointInitialization,
     MaskedBlockDenoisingConfig,
     ModelConfig,
     NextTokenPredictionConfig,
+    RandomInitialization,
     TrainingConfig,
 )
 from tests import TINY_CONFIG_PATH
@@ -39,6 +41,27 @@ class ConfigTest(unittest.TestCase):
             values["model"]["n_head"] = 3
             with self.assertRaises(ValidationError):
                 TrainingConfig.model_validate(values)
+
+    def test_initialization(self) -> None:
+        """Only checkpoint initialization selects a run and snapshot."""
+        settings = json.loads(TINY_CONFIG_PATH.read_text())
+        settings.pop("initialization")
+        config = TrainingConfig.model_validate(settings)
+        self.assertIsInstance(config.initialization, RandomInitialization)
+        source = {"type": "checkpoint", "run": "runs/base"}
+        config = TrainingConfig.model_validate({**settings, "initialization": source})
+        self.assertEqual(
+            config.initialization,
+            CheckpointInitialization(run=Path("runs/base"), checkpoint="best"),
+        )
+        for invalid in (
+            {"type": "random", "run": "runs/base"},
+            {"type": "checkpoint"},
+            {**source, "checkpoint": "../other"},
+            {**source, "type": "resume"},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValidationError):
+                TrainingConfig.model_validate({**settings, "initialization": invalid})
 
     def test_cuda_graph_requires_fixed_shape_training(self) -> None:
         """Reject dynamic denoising batches and non-boolean execution settings."""

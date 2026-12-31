@@ -9,7 +9,10 @@ from unittest.mock import patch
 
 import lance
 import pyarrow as pa
+import torch
 
+from silt.checkpoint import CheckpointManager, initialize_model
+from silt.config import CheckpointInitialization, TrainingConfig
 from silt.generate import sample
 from silt.tokenizers import load_tokenizer
 from silt.train import train
@@ -39,6 +42,58 @@ class TrainingTest(unittest.TestCase):
             path.write_text(json.dumps(preset))
             with self.assertRaisesRegex(ValueError, "16 channels per head"):
                 train(argparse.Namespace(config=path))
+
+    @requires_cuda
+    def test_checkpoint_starts_a_new_schedule(self) -> None:
+        """A one-step schedule ending at zero LR should preserve the selected weights."""
+        root = Path(self.enterContext(TemporaryDirectory()))
+        data = root / "data.lance"
+        lance.write_dataset(
+            pa.table(
+                {
+                    "source": ["test"] * 4,
+                    "source_split": pa.nulls(4, pa.string()),
+                    "text": ["甲乙", "乙丙", "丙丁", "丁甲"],
+                }
+            ),
+            str(data),
+        )
+        config = TrainingConfig.model_validate_json(TINY_CONFIG_PATH.read_bytes())
+        config.tokenizer = Path(train_test_tokenizer(data))
+        tokenizer = load_tokenizer(config.tokenizer / "tokenizer.json")
+        base = CheckpointManager.create(root / "base", config, tokenizer, {})
+        model = initialize_model(config, tokenizer)
+        base.save_model(model, name="last", step=1000)
+
+        config.initialization = CheckpointInitialization(
+            run=base.run, checkpoint="last"
+        )
+        config.tokenizer = base.run
+        config.prefetch_depth = 0
+        config.warmup_tokens = 0
+        config.min_learning_rate = 0
+        config.max_training_tokens = config.tokens_per_batch
+        config_path = root / "train.json"
+        config_path.write_text(config.model_dump_json())
+        run = root / "new"
+        with redirect_stdout(io.StringIO()):
+            train(
+                argparse.Namespace(
+                    config=config_path,
+                    data=str(data),
+                    version=1,
+                    source=["test"],
+                    out=run,
+                )
+            )
+        record = json.loads((run / "metrics.jsonl").read_text())
+        self.assertEqual(record["step"], 1)
+        self.assertEqual(record["tokens_seen"], config.tokens_per_batch)
+        self.assertEqual(record["lr"], 0)
+        restored = CheckpointManager(run).load_model()
+        torch.testing.assert_close(
+            restored.state_dict(), model.state_dict(), rtol=0, atol=0
+        )
 
     @requires_cuda
     def test_token_budget(self) -> None:
