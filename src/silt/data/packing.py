@@ -1,7 +1,7 @@
 """Pack shifted pairs and record the boundaries between independent samples."""
 
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field, fields, replace
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from typing import Self
 
@@ -74,18 +74,17 @@ class PackedBatch:
         (starts,) = torch.where(self.positions_in_sample == 0)
         return torch.cat((starts, starts.new_tensor([self.num_targets])))
 
-    def _tensor_fields(self) -> Iterator[tuple[str, torch.Tensor]]:
-        """Visit stored tensors only, excluding metadata and cached properties."""
-        for item in fields(self):
-            value = getattr(self, item.name)
-            if isinstance(value, torch.Tensor):
-                yield item.name, value
+    def named_tensors(self) -> Iterator[tuple[str, torch.Tensor]]:
+        """Yield the tensors used for device transfers and reusable buffers."""
+        yield "input_ids", self.input_ids
+        yield "target_ids", self.target_ids
+        yield "positions_in_sample", self.positions_in_sample
 
     def to(self, device: str | torch.device, *, non_blocking: bool = False) -> Self:
         """Transfer the stored tensors and retain this batch's metadata."""
         tensors = {
             name: tensor.to(device, non_blocking=non_blocking)
-            for name, tensor in self._tensor_fields()
+            for name, tensor in self.named_tensors()
         }
         return replace(self, **tensors)
 
@@ -94,7 +93,7 @@ class PackedBatch:
         return PackedBatchBuffer(
             {
                 name: torch.empty_like(tensor, device=device)
-                for name, tensor in self._tensor_fields()
+                for name, tensor in self.named_tensors()
             }
         )
 
@@ -107,8 +106,8 @@ class PackedBatchBuffer:
 
     def copy_from(self, batch: PackedBatch) -> PackedBatch:
         """Return a batch backed by this buffer until the next copy."""
-        for name, destination in self.tensors.items():
-            source = getattr(batch, name)
+        for name, source in batch.named_tensors():
+            destination = self.tensors[name]
             # copy_ otherwise permits broadcasting and silent dtype conversions.
             if source.shape != destination.shape or source.dtype != destination.dtype:
                 raise ValueError(

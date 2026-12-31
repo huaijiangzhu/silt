@@ -160,38 +160,47 @@ class PackedBatchBufferTest(unittest.TestCase):
         staged = buffer.copy_from(first)
         self.assertEqual(staged.sample_offsets.tolist(), [0, 2, 4])
         self.assertEqual(staged.tokens_by_source, {"a": 4})
+        addresses = {name: tensor.data_ptr() for name, tensor in staged.named_tensors()}
 
         updated = buffer.copy_from(second)
-        for name in ("input_ids", "target_ids", "positions_in_sample"):
-            tensor = getattr(updated, name)
-            self.assertEqual(tensor.data_ptr(), getattr(staged, name).data_ptr())
-            self.assertNotEqual(tensor.data_ptr(), getattr(first, name).data_ptr())
-            torch.testing.assert_close(tensor, getattr(second, name))
+        original = dict(first.named_tensors())
+        expected = dict(second.named_tensors())
+        for name, tensor in updated.named_tensors():
+            self.assertEqual(tensor.data_ptr(), addresses[name])
+            self.assertNotEqual(tensor.data_ptr(), original[name].data_ptr())
+            torch.testing.assert_close(tensor, expected[name])
         self.assertEqual(updated.tokens_by_source, {"b": 4})
         self.assertEqual(updated.sample_offsets.tolist(), [0, 4])
         self.assertEqual(first.positions_in_sample.tolist(), [0, 1, 0, 1])
 
-    def test_buffer_inherits_tensor_layout(self) -> None:
-        """An additional tensor needs no manual entry in either transfer path."""
+    def test_only_named_tensors_are_transferred(self) -> None:
+        """Tensor metadata stays on the host unless explicitly listed."""
 
         @dataclass(frozen=True, kw_only=True)
         class ExtendedBatch(PackedBatch):
-            extra_tensor: torch.Tensor
+            document_lengths: torch.Tensor
 
         batch = make_test_batch([[1, 3, 2]])
         extended = ExtendedBatch(
             batch.input_ids,
             batch.target_ids,
             batch.positions_in_sample,
-            extra_tensor=torch.ones(2, 3, dtype=torch.float64),
+            document_lengths=torch.tensor([3]),
         )
+        named = dict(extended.named_tensors())
+        self.assertEqual(set(named), {"input_ids", "target_ids", "positions_in_sample"})
+        self.assertIs(named["input_ids"], extended.input_ids)
+        self.assertIs(named["target_ids"], extended.target_ids)
+        self.assertIs(named["positions_in_sample"], extended.positions_in_sample)
+
         buffer = extended.create_buffer("cpu")
+        self.assertEqual(buffer.tensors.keys(), named.keys())
         staged = buffer.copy_from(extended)
-        torch.testing.assert_close(staged.extra_tensor, extended.extra_tensor)
-        self.assertNotEqual(
-            staged.extra_tensor.data_ptr(), extended.extra_tensor.data_ptr()
-        )
-        self.assertEqual(extended.to("meta").extra_tensor.device.type, "meta")
+        self.assertIs(staged.document_lengths, extended.document_lengths)
+        moved = extended.to("meta")
+        self.assertIs(moved.document_lengths, extended.document_lengths)
+        for _, tensor in moved.named_tensors():
+            self.assertEqual(tensor.device.type, "meta")
 
     def test_reject_broadcasting_and_dtype_changes(self) -> None:
         """A reusable buffer must preserve the layout of its template."""

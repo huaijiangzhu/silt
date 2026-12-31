@@ -70,8 +70,9 @@ including continuations of a long document. The denoising objective uses
 and append the exclusive end. Keep attention rules in the
 [training objectives](../objectives/AGENTS.md).
 
-`PackedBatch.to()` and `batch.create_buffer(device)` share the same set of
-tensor fields. Allocate each buffer tensor with the shape and dtype of the
+List tensors for device transfer in `PackedBatch.named_tensors()` only.
+`to()`, `create_buffer()` and `copy_from()` all use that list. Keep CPU metadata
+out of it. Allocate each buffer tensor with the shape and dtype of the
 corresponding tensor in the first batch. `buffer.copy_from(batch)` reuses
 storage and returns a view with the current metadata and fresh lazy offsets.
 Use the view only until the next copy.
