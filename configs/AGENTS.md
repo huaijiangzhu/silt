@@ -16,6 +16,31 @@ layers, four heads, width 128, a 256-token context and BF16 on CUDA.
 Each run targets 50 million tokens with 2,048 targets per training batch.
 Use `tests/fixtures/tiny.json` for short integration tests.
 
+## Model initialization
+
+Both presets use `"initialization": {"type": "random"}` by default. To start
+a new run with pretrained weights, copy the preset, use the source run's
+`model` settings, and set these two fields in the copy.
+
+```json
+{
+  "tokenizer": "runs/base",
+  "initialization": {
+    "type": "checkpoint",
+    "run": "runs/base",
+    "checkpoint": "best"
+  }
+}
+```
+
+The source directory must contain `config.json`, `tokenizer.json` and the
+selected weights under `checkpoints/`. Choose `best` (default) or `last`.
+The tokenizer can also come from a separate directory with the same vocabulary
+and merge order. Keep the new output directory separate. The new preset
+controls the objective, data, optimizer, seeds and schedule from step one.
+
+## Model and sampling
+
 All models use rotary position embeddings. Set `model.rope_theta` to a finite
 number greater than one (default 10,000). Each attention head must have an
 even number of channels. CUDA FlexAttention training requires at least 16

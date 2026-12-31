@@ -1,5 +1,8 @@
 {
   "tokenizer": "tokenizers/silt-v1",
+  "initialization": {
+    "type": "random"
+  },
   "model": {
     "n_layer": 2,
     "n_head": 2,

@@ -11,7 +11,7 @@ from pathlib import Path
 
 import torch
 
-from silt.checkpoint import CheckpointManager
+from silt.checkpoint import CheckpointManager, initialize_model
 from silt.config import MaskedBlockDenoisingConfig, TrainingConfig
 from silt.data.dataloader import DataLoader, load_training_data
 from silt.models import LanguageModel
@@ -76,7 +76,7 @@ def train_model(args: argparse.Namespace, loader: DataLoader) -> None:
     """Train, validate and verify the best weights using one shared loader."""
     config = loader.config
     tokenizer = loader.tokenizer
-    model = LanguageModel(config.model, vocab_size=tokenizer.vocab_size)
+    model = initialize_model(config, tokenizer)
     objective = (
         MaskedBlockDenoising(model, config.objective)
         if isinstance(config.objective, MaskedBlockDenoisingConfig)

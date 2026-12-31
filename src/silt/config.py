@@ -121,12 +121,29 @@ class TrainingSeeds(BaseModel):
     document_order: Seed
 
 
+class RandomInitialization(BaseModel, frozen=True, extra="forbid"):
+    """Start training with weights drawn from the model seed."""
+
+    type: Literal["random"] = "random"
+
+
+class CheckpointInitialization(BaseModel, frozen=True, extra="forbid"):
+    """Start a new run from one model snapshot in a previous run."""
+
+    type: Literal["checkpoint"] = "checkpoint"
+    run: Path
+    checkpoint: Literal["best", "last"] = "best"
+
+
 class TrainingConfig(BaseModel):
     """Validate the model, data split, optimizer and schedule together."""
 
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     tokenizer: Path
     model: ModelConfig
+    initialization: RandomInitialization | CheckpointInitialization = Field(
+        default_factory=RandomInitialization, discriminator="type"
+    )
     objective: ObjectiveConfig
     split: SplitConfig
     precision: Literal["fp32", "bf16"]

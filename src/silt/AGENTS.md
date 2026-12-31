@@ -30,8 +30,11 @@ to a fresh output directory.
 - `checkpoints/last.safetensors` stores the weights after the final optimizer step.
 
 Save only `LanguageModel` weights. These snapshots support inference and
-initializing another training run. Exact training resumption would also
-need the objective state, optimizer and data position.
+initializing another training run. `initialize_model` in `checkpoint.py`
+matches the model configuration and full tokenizer state before loading
+weights. Construct the objective and optimizer afterward. Start a fresh
+schedule, data iterator and metric history. Exact training resumption would
+also need the objective state, optimizer and data position.
 
 Generation reads only the model section of the config, the tokenizer and the
 selected weights. Keep the CLI in `generate.py`, autoregressive sampling in
